@@ -815,18 +815,17 @@ div[data-testid="stMetric"] {
             df = df.sort_values(['sellDate','ticker'], ascending=[False,False])
             self.region.dataframe(df)
             
-            if not df.empty and 'cumulative_gain' in df.columns:
-                fig1 = px.line(
-                            df,
-                            x='sellDate',
-                            y='cumulative_gain',
-                           title=t('banner.total_gain'),
-                            labels={'buyDate': 'Date', 'cumulative_gain': 'Gain'}
-                        )
-                st.plotly_chart(
-                    fig1,
-                    use_container_width=True,
-                )
+            if not df.empty and 'gain' in df.columns:
+                # Realised curve and open positions apart -- the open ones all carry
+                # the run date as sellDate and would otherwise show as one vertical
+                # move at the right edge; the expander says why they are still open.
+                from tradinglib.backtest_widgets import (render_gain_curve,
+                                                         render_open_explanation)
+                render_gain_curve(df, region=st, system_currency=self.system_currency)
+                render_open_explanation(df, transactions, region=st, sys_conf=self.sys_conf,
+                                        username=getattr(self, 'username', '') or '',
+                                        db_path=self.db_path,
+                                        system_currency=self.system_currency)
 
             # ── Analysis section (heatmaps + KPIs + overlap) ─────────────
             with st.spinner(t('banner.spinner_analysis')):

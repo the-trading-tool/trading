@@ -7,6 +7,7 @@ Used by:
   - tradinglib/premium/asset_simulator.py        (Strategy Finder)
 """
 import logging
+import re
 
 import pandas as pd
 import plotly.express as px
@@ -783,3 +784,184 @@ def render_compact_analysis(df: pd.DataFrame, region=None, system_currency: str 
             st.dataframe(pd.DataFrame(_rows), hide_index=True, use_container_width=True)
         else:
             st.caption("—")
+
+
+# ── Total gain curve and open positions ─────────────────────────────────────
+
+def render_gain_curve(df: pd.DataFrame, region=None, system_currency: str = 'EUR') -> dict:
+    """Total-gain chart that keeps realised gains and open positions apart.
+
+    trades{year}.db books every open position at the last price with the run date
+    as sellDate, so the whole unrealised result used to appear as one vertical
+    move at the right edge. The realised curve now ends at the last real sale;
+    the open positions follow as a dashed step to the valuation date.
+    """
+    import plotly.graph_objects as go
+    from tradinglib import open_positions_explain as ope
+
+    if region is None:
+        region = st
+    realised, info = ope.gain_curve(df)
+    if realised.empty and not info.get('n'):
+        return info
+
+    fig = go.Figure()
+    fig.add_trace(go.Scatter(
+        x=realised['sellDate'], y=realised['cum'], mode='lines',
+        name=t('banner.gain_realised'), line=dict(color='#1f77b4')))
+    if info.get('n'):
+        x0 = realised['sellDate'].iloc[-1] if not realised.empty else info['date']
+        total = info['realised'] + info['gain']
+        colour = '#d62728' if info['gain'] < 0 else '#2ca02c'
+        fig.add_trace(go.Scatter(
+            x=[x0, info['date']], y=[info['realised'], total], mode='lines+markers',
+            name=t('banner.gain_incl_open', n=info['n']),
+            line=dict(color=colour, dash='dash'), marker=dict(size=[0, 9])))
+    fig.update_layout(title=t('banner.total_gain'), xaxis_title='sellDate',
+                      yaxis_title='Gain', legend=dict(orientation='h', y=-0.2))
+    region.plotly_chart(fig, use_container_width=True)
+    if info.get('n'):
+        date = info['date'].strftime('%d.%m.%Y') if pd.notna(info['date']) else '–'
+        region.caption(t('banner.gain_open_caption', n=info['n'], date=date,
+                         gain=f"{info['gain']:+,.0f} {system_currency}",
+                         realised=f"{info['realised']:+,.0f} {system_currency}",
+                         n_loss=info['n_loss']))
+    return info
+
+
+@st.cache_data(ttl=300, show_spinner=False)
+def _sim_rows_for(tickers: tuple, since: str, db_file: str, mtime: float) -> pd.DataFrame:
+    """asset_simulation rows of *tickers* from *since* on (read-only, numeric)."""
+    from tradinglib.tools import open_db
+    if not tickers:
+        return pd.DataFrame()
+    ph = ','.join('?' * len(tickers))
+    with open_db(db_file, readonly=True) as conn:
+        sim = pd.read_sql(f'SELECT * FROM asset_simulation WHERE ticker IN ({ph}) '
+                          f'AND Date >= ?', conn, params=(*tickers, since))
+    for col in sim.columns:
+        if col not in ('ticker', 'Date'):
+            sim[col] = pd.to_numeric(sim[col], errors='coerce')
+    return sim
+
+
+def _fmt_val(v) -> str:
+    if v is None:
+        return '–'
+    return f'{v:,.4g}' if abs(v) < 1 else f'{v:,.2f}'
+
+
+def _lines_text(lines: list) -> str:
+    parts = []
+    for ln in lines:
+        mark = {True: '✓', False: '✗'}.get(ln.get('met'), '?')
+        if 'lhs' in ln:
+            rhs = ln['rhs']
+            if not re.fullmatch(r'[-+]?\d+(\.\d+)?', rhs.strip()):
+                rhs = f"{rhs} {_fmt_val(ln.get('rhs_val'))}"   # a literal needs no value
+            txt = f"{mark} {ln['lhs']} {_fmt_val(ln.get('lhs_val'))} {ln['op']} {rhs}"
+            if ln.get('gap_pct') is not None:
+                txt += f" ({ln['gap_pct']:+.1f} %)"
+        else:
+            txt = f"{mark} {ln['line']}"
+        parts.append(txt)
+    return ' · '.join(parts)
+
+
+def _protection_text(settings: dict) -> str:
+    from tradinglib import open_positions_explain as ope
+    if not ope.has_protection(settings) and not settings.get('take_profit'):
+        return t('banner.open_no_protection')
+    items = []
+    if settings.get('stop_loss'):
+        items.append(t('banner.open_prot_stop', pct=f"{settings['stop_loss']:g}"))
+    if settings.get('trailing_stop'):
+        items.append(t('banner.open_prot_trailing', pct=f"{settings['trailing_stop']:g}"))
+    if settings.get('take_profit'):
+        items.append(t('banner.open_prot_tp', pct=f"{settings['take_profit']:g}"))
+    if settings.get('max_hold_days'):
+        items.append(t('banner.open_prot_days', days=settings['max_hold_days']))
+    return t('banner.open_protection', items=', '.join(items))
+
+
+def render_open_explanation(df: pd.DataFrame, transactions: dict, region=None,
+                            sys_conf=None, username: str = '', db_path: str = 'database',
+                            system_currency: str = 'EUR'):
+    """Expander under the total-gain chart: why each open position is not sold yet."""
+    import os
+    from tradinglib import open_positions_explain as ope
+
+    if region is None:
+        region = st
+    if df is None or df.empty:
+        return
+    try:
+        _, open_df = _split_closed_open(df)
+    except Exception:
+        return
+    if open_df.empty:
+        return
+
+    with region.expander(t('banner.open_expander', n=len(open_df)), expanded=False):
+        try:
+            from tradinglib import tools as _tools
+            db_file = _tools.Tools().get_path(path=db_path, file_name='asset_simulation_.db')
+            mtime = os.path.getmtime(db_file) if os.path.exists(db_file) else 0.0
+            buy = pd.to_datetime(open_df['buyDate'], errors='coerce').min()
+            since = ((buy - pd.Timedelta(days=60)).strftime('%Y-%m-%d')
+                     if pd.notna(buy) else '1900-01-01')
+            tickers = tuple(sorted({str(x) for x in open_df['ticker'].dropna()}))
+            with st.spinner(t('banner.open_spinner')):
+                sim = _sim_rows_for(tickers, since, db_file, mtime) if mtime else pd.DataFrame()
+                global_stop = 0.0
+                if sys_conf is not None:
+                    global_stop = ope._num(sys_conf.get_value('stop_loss_pct', 0))
+                try:
+                    window = _tools.signal_window(username, db_path)
+                except Exception:
+                    window = 1
+                res = ope.explain(open_df, transactions, sim, global_stop, window)
+        except Exception as exc:
+            logger.warning('open position explanation failed: %s', exc, exc_info=True)
+            st.info(t('banner.open_failed'))
+            return
+
+        cur = system_currency
+        # Per strategy: the exit rule in words, what protects a falling position.
+        for strat, grp in res.groupby('Strategy', sort=False):
+            settings = grp['settings'].iloc[0]
+            rule = ' & '.join(f'`{ln.strip()}`' for ln in
+                              settings.get('sell', '').splitlines() if ln.strip()) or '–'
+            st.markdown(t('banner.open_strategy_line', strategy=strat, n=len(grp),
+                          n_loss=int((grp['gain'] < 0).sum()),
+                          gain=f"{grp['gain'].sum():+,.0f} {cur}", rule=rule,
+                          protection=_protection_text(settings)))
+
+        n_met = int((res['reason'] == 'rule_met').sum())
+        if n_met:
+            st.warning(t('banner.open_rule_met_warning', n=n_met), icon='⚠️')
+
+        def _reason(r):
+            if r['reason'] == 'rule_met':
+                return t('banner.open_reason_rule_met',
+                         date=r['first_hit'].strftime('%d.%m.%Y'), n=r['hits'])
+            return t(f"banner.open_reason_{r['reason']}")
+
+        out = pd.DataFrame({
+            t('banner.open_col_ticker'): res['ticker'],
+            t('banner.open_col_name'): res['longName'],
+            t('banner.open_col_strategy'): res['Strategy'],
+            t('banner.open_col_index'): res['stockIndex'],
+            t('banner.open_col_buy'): pd.to_datetime(res['buyDate']).dt.date,
+            t('banner.open_col_days'): res['days'],
+            t('banner.open_col_gain_pct'): res['gainPct'],
+            t('banner.open_col_gain'): res['gain'],
+            t('banner.open_col_reason'): res.apply(_reason, axis=1),
+            t('banner.open_col_rule_today'): res['lines'].map(_lines_text),
+        }).sort_values(t('banner.open_col_gain'))
+        st.dataframe(out, hide_index=True, use_container_width=True, column_config={
+            t('banner.open_col_gain_pct'): st.column_config.NumberColumn(format='%+.1f %%'),
+            t('banner.open_col_gain'): st.column_config.NumberColumn(format=f'%+.0f {cur}'),
+            t('banner.open_col_days'): st.column_config.NumberColumn(format='%d'),
+        })
+        st.caption(t('banner.open_table_caption'))
