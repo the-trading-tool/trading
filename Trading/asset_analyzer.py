@@ -389,6 +389,54 @@ class TradingApp:
         self.set_page_title(title)
 
         
+    def _shared_route(self, parms: dict) -> bool:
+        """Handle ``?shared=<token>``; True when the read-only guest view was rendered.
+
+        Logged in: the link becomes the normal Asset Viewer route (token left unused).
+        Guest: the token is redeemed once, the view is kept in the session for
+        reruns -- and only this one asset is reachable; nothing else is rendered.
+        """
+        from tradinglib import share_links, shared_view
+        token = parms.get('shared')
+        if self.authentication_status:
+            st.session_state.pop('_shared_view', None)
+            if token:
+                tk = share_links.peek(token)
+                route = {'asset': 'true', 'symbol': tk, 'details': 'true'} if tk else {}
+                parms.clear()
+                parms.update(route)
+                if route:
+                    st.session_state['_nav_params'] = route
+                else:
+                    st.session_state.pop('_nav_params', None)
+            return False
+
+        view = st.session_state.get('_shared_view')
+        if token and (not view or view.get('hash') != share_links._hash(token)):
+            got = share_links.redeem(token)
+            if got:
+                view = {**got, 'hash': share_links._hash(token)}
+                st.session_state['_shared_view'] = view
+            elif not view:
+                # Used, expired or unknown: say so and fall through to the login page.
+                st.session_state.pop('_nav_params', None)
+                parms.clear()
+                st.warning(t('shared.invalid'))
+                return False
+        if not view:
+            return False
+        # The link owner's language, not the anonymous session's default.
+        try:
+            _lang = sysconf.SystemConfig(username=view['username'],
+                                         bare_mode=True).get_value('language', '')
+            if _lang:
+                i18n.load_language(_lang)
+        except Exception:
+            pass
+        self.set_page_config(t('page.shared'))
+        shared_view.render(view['username'], view['ticker'])
+        return True
+
     def login_overlay(self):
         """Process the session cookie without rendering any UI widget.
 
@@ -896,6 +944,11 @@ class TradingApp:
                 i18n.init_from_session(sys_config=_sc)
 
             self.authentication_status = st.session_state.get('authentication_status')
+            # One-time link from a Pushover alert: read-only view of one asset
+            # without login (guests), the normal Asset Viewer for logged-in users.
+            if parms.get('shared') or st.session_state.get('_shared_view'):
+                if self._shared_route(parms):
+                    st.stop()
             if not self.authentication_status:
                 from tradinglib.first_run import welcome_shown, mark_welcome_shown
                 if not welcome_shown():

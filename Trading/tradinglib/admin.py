@@ -1636,6 +1636,38 @@ class Admin():
                         logger.exception(f'Error reading log file {log_file}: {e}')
             _spin.empty()
 
+        with st.expander(t('admin.pushover_expander'), expanded=False):
+            # App-wide address for the Asset Viewer link in the buy/sell pushes;
+            # saved by button only (no on_change -- see the overlay-default trap).
+            from tradinglib import signal_notifier as _sn
+            from tradinglib import share_links as _sl
+            _cur_link = _sn.asset_viewer_base(self.db_path)
+            _cur_share = _sl.enabled(self.db_path)
+            with st.form('admin_pushover_link'):
+                _new_link = st.text_input(t('admin.pushover_link_url'), value=_cur_link,
+                                          placeholder='https://trading.example.com',
+                                          help=t('admin.pushover_link_url_help'))
+                _new_share = st.checkbox(t('admin.pushover_share', hours=_sl.TTL_HOURS),
+                                         value=_cur_share,
+                                         help=t('admin.pushover_share_help', hours=_sl.TTL_HOURS))
+                _save_link = st.form_submit_button(t('admin.pushover_link_save'))
+            if _save_link:
+                if not _sn.valid_base_url(_new_link):
+                    st.error(t('admin.pushover_link_invalid'))
+                else:
+                    _sn.save_asset_viewer_base(_new_link, self.db_path)
+                    _sl.set_enabled(bool(_new_share), self.db_path)
+                    _cur_link, _cur_share = _new_link.strip(), bool(_new_share)
+                    st.toast(t('admin.pushover_link_saved'))
+            _example = _sn.asset_viewer_url(_cur_link, 'AAPL')
+            if not _example:
+                st.caption(t('admin.pushover_link_off'))
+            elif _cur_share:
+                st.caption(t('admin.pushover_share_example',
+                             url=_sl.share_url(_cur_link, '<code>'), hours=_sl.TTL_HOURS))
+            else:
+                st.caption(t('admin.pushover_link_example', url=_example))
+
         banner_notes_expander = st.expander('Banner note', expanded=False)
         with banner_notes_expander:
             _spin.markdown(_tab_overlay("Banner note"), unsafe_allow_html=True)

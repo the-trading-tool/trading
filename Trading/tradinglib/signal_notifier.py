@@ -13,7 +13,9 @@ Aufgerufen von:
 import datetime as dt
 import logging
 import os
+import json
 import sys
+from urllib.parse import quote
 
 import pandas as pd
 
@@ -26,6 +28,89 @@ logger = logging.getLogger(__name__)
 _DB_PATH = "database"
 _NOTIFIER_CACHE = "pushover_notifier.json"
 _AI_TEXT_LIMIT = 300
+# App-wide (not per user): the address under which the app is reachable from the
+# phone. Set in Admin > System > Pushover; empty = no link in the push.
+ASSET_LINK_KEY = "_app:asset_viewer_url"
+
+
+def asset_viewer_base(db_path: str = _DB_PATH) -> str:
+    """Configured base URL of the app for the Asset Viewer link ('' = none)."""
+    db = tools.Db_tools(db_path=db_path, database_name="config.db")
+    try:
+        row = db.conn.execute("SELECT value FROM config WHERE key = ?", (ASSET_LINK_KEY,)).fetchone()
+    except Exception as exc:
+        logger.debug("signal_notifier: asset link lookup failed: %s", exc)
+        row = None
+    finally:
+        db.conn.close()
+    if not row or not row[0]:
+        return ""
+    try:
+        value = json.loads(row[0])
+    except (TypeError, ValueError):
+        value = row[0]
+    return str(value or "").strip()
+
+
+def save_asset_viewer_base(value: str, db_path: str = _DB_PATH) -> None:
+    """Store the base URL app-wide (JSON like the other '_app:' keys)."""
+    db = tools.Db_tools(db_path=db_path, database_name="config.db")
+    try:
+        db.conn.execute(
+            "INSERT INTO config (key, value) VALUES (?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (ASSET_LINK_KEY, json.dumps(str(value or "").strip())))
+        db.conn.commit()
+    finally:
+        db.conn.close()
+
+
+def valid_base_url(value: str) -> bool:
+    """Empty (= off) or an http(s) address."""
+    value = (value or "").strip()
+    return not value or value.lower().startswith(("http://", "https://"))
+
+
+def asset_viewer_url(base: str, ticker: str) -> str:
+    """Link that opens *ticker* in the Asset Viewer, '' without base or ticker.
+
+    *base* is the app address (e.g. ``https://trading.example.com``); a query or
+    trailing slash is dropped. A base containing ``{ticker}`` is used as a template
+    instead, for setups that need a different route.
+    """
+    base = (base or "").strip()
+    ticker = str(ticker or "").strip()
+    if not base or not ticker or not valid_base_url(base):
+        return ""
+    if "{ticker}" in base:
+        return base.replace("{ticker}", quote(ticker))
+    base = base.split("?", 1)[0].split("#", 1)[0].rstrip("/")
+    return f"{base}/?asset=true&symbol={quote(ticker)}&details=true"
+
+
+def _url_title(ticker: str) -> str:
+    return f"Asset Viewer: {ticker}"
+
+
+def _push_link(notifier, key: str, price: float, date: str, ticker: str,
+               link_base: str, share_user: str | None) -> str:
+    """Link for one push: one-time read-only link when enabled, else the Asset Viewer.
+
+    A token is only created for a push that is actually sent (dedup check first),
+    so skipped alerts leave no unused links behind.
+    """
+    if not link_base:
+        return ""
+    if share_user is not None and valid_base_url(link_base):
+        should = getattr(notifier, "_should_send", None)
+        if callable(should) and not should(key, price, date):
+            return ""
+        try:
+            from tradinglib import share_links
+            return share_links.share_url(link_base, share_links.create(share_user, ticker, _DB_PATH))
+        except Exception as exc:
+            logger.warning("signal_notifier: one-time link for %s failed (%s) — plain link", ticker, exc)
+    return asset_viewer_url(link_base, ticker)
 
 
 # ── DB-Abfragen ───────────────────────────────────────────────────────────────
@@ -309,14 +394,24 @@ def run(username: str = "admin", date_str: str | None = None, force: bool = Fals
         logger.error("signal_notifier: PushoverNotifier init failed — check KSP credentials: %s", exc)
         return 0, 0
 
-    buy_count = _send_buys(_load_buys(date_str), notifier, system_currency, force)
-    sell_count = _send_sells(_load_sells(date_str), notifier, force)
+    link_base = asset_viewer_base()
+    share_user = None
+    try:
+        from tradinglib import share_links
+        if link_base and share_links.enabled(_DB_PATH):
+            share_user = username
+    except Exception as exc:
+        logger.debug("signal_notifier: share link switch unreadable: %s", exc)
+    buy_count = _send_buys(_load_buys(date_str), notifier, system_currency, force, link_base,
+                           share_user)
+    sell_count = _send_sells(_load_sells(date_str), notifier, force, link_base, share_user)
 
     logger.info("signal_notifier: done — %d buy alert(s), %d sell alert(s) sent", buy_count, sell_count)
     return buy_count, sell_count
 
 
-def _send_buys(df: pd.DataFrame, notifier: PushoverNotifier, system_currency: str, force: bool) -> int:
+def _send_buys(df: pd.DataFrame, notifier: PushoverNotifier, system_currency: str, force: bool,
+               link_base: str = "", share_user: str | None = None) -> int:
     """Send Pushover buy-signal alerts for each row in df; returns the number of alerts sent."""
     sent = 0
     for _, row in df.iterrows():
@@ -332,7 +427,10 @@ def _send_buys(df: pd.DataFrame, notifier: PushoverNotifier, system_currency: st
         message = _build_buy_message(row.to_dict(), sim, ai_text, system_currency)
 
         if notifier.send_notification(ticker=ticker, price=price, date=buy_date,
-                                      message=message, title="Buy-Signal"):
+                                      message=message, title="Buy-Signal",
+                                      url=_push_link(notifier, ticker, price, buy_date, ticker,
+                                                     link_base, share_user),
+                                      url_title=_url_title(ticker)):
             sent += 1
             logger.info("signal_notifier: buy alert sent for %s", ticker)
         else:
@@ -340,7 +438,8 @@ def _send_buys(df: pd.DataFrame, notifier: PushoverNotifier, system_currency: st
     return sent
 
 
-def _send_sells(df: pd.DataFrame, notifier: PushoverNotifier, force: bool) -> int:
+def _send_sells(df: pd.DataFrame, notifier: PushoverNotifier, force: bool,
+                link_base: str = "", share_user: str | None = None) -> int:
     """Send Pushover sell-signal alerts for each row in df; returns the number of alerts sent."""
     sent = 0
     for _, row in df.iterrows():
@@ -355,7 +454,10 @@ def _send_sells(df: pd.DataFrame, notifier: PushoverNotifier, force: bool) -> in
         message = _build_sell_message(row.to_dict())
 
         if notifier.send_notification(ticker=sell_key, price=price, date=sell_date,
-                                      message=message, title="Sell-Signal"):
+                                      message=message, title="Sell-Signal",
+                                      url=_push_link(notifier, sell_key, price, sell_date, ticker,
+                                                     link_base, share_user),
+                                      url_title=_url_title(ticker)):
             sent += 1
             logger.info("signal_notifier: sell alert sent for %s", ticker)
         else:
