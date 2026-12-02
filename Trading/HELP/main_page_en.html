@@ -235,6 +235,23 @@ target.</p>
 
 <div class="info">The chart first loads data from the local SQLite database; if newer prices are missing, Yahoo Finance is queried automatically as a fallback.</div>
 
+<h2>Forecast corridor (overlay <code>fan</code>)</h2>
+<p>The fan to the right of the last bar shows <b>how far</b> the price is likely to move over the next
+trading days, <b>not in which direction</b>. The three areas are the ranges meant to contain the close
+in 50, 80 and 95 % of cases, based on current volatility and the distribution of the asset's past moves.</p>
+<ul>
+  <li><b>Hit rate:</b> the text at the fan states how often the 80 % band held for this asset in the past
+  (using only data known on each day).</li>
+  <li><b>Crises:</b> the 80 % band holds less often there, measured at about 76 % for 1 day and 68&ndash;71 % for 20 days.</li>
+  <li><b>Use:</b> stop distance, price target, position size. It is not a buy signal.</li>
+  <li><b>Requires:</b> a daily chart and a good two years of daily prices; otherwise nothing is drawn.
+  Daily jumps beyond &minus;40 %/+67 % are treated as data errors and ignored.</li>
+  <li><b>Formulas (chart only):</b> <code>fan_lo80</code>, <code>fan_hi80</code> (prices at the end of the
+  horizon), <code>fan_width80</code> (width in % of the price).</li>
+</ul>
+<p>The blue band of the <code>pre</code> overlay, by contrast, is <b>not a forecast</b>: it estimates the
+closes of the last 10 known days.</p>
+
 <h2>Band overlays &amp; non-trading times</h2>
 <p>Several overlays draw <b>filled bands or clouds</b> around the price, e.g.:</p>
 <ul>

@@ -238,6 +238,24 @@ des bisherigen Verlaufs, kein Ziel.</p>
 
 <div class="info">Der Chart lädt Daten zunächst aus der lokalen SQLite-Datenbank; fehlen neuere Kurse, wird automatisch Yahoo Finance als Fallback abgefragt.</div>
 
+<h2>Vorhersagekorridor (Overlay <code>fan</code>)</h2>
+<p>Der Fächer rechts vom letzten Balken zeigt, <b>wie weit</b> sich der Kurs in den nächsten
+Handelstagen voraussichtlich bewegt, <b>nicht in welche Richtung</b>. Die drei Flächen sind die
+Bereiche, in denen der Schlusskurs in 50, 80 bzw. 95 % der Fälle liegen soll. Grundlage sind die
+aktuelle Volatilität und die Verteilung der bisherigen Kursbewegungen des Titels.</p>
+<ul>
+  <li><b>Trefferquote:</b> Der Text am Fächer nennt, wie oft das 80-%-Band bei diesem Titel in der
+  Vergangenheit gehalten hat (nur mit Daten, die am jeweiligen Tag bekannt waren).</li>
+  <li><b>Krisen:</b> Dort hält das 80-%-Band seltener, gemessen rund 76 % bei 1 Tag und 68&ndash;71 % bei 20 Tagen.</li>
+  <li><b>Nutzen:</b> Stop-Abstand, Kursziel, Positionsgröße. Es ist kein Kaufsignal.</li>
+  <li><b>Voraussetzung:</b> Tageschart und gut zwei Jahre Tageskurse. Sonst wird nichts gezeichnet.
+  Tagessprünge über &minus;40 %/+67 % gelten als Datenfehler und zählen nicht.</li>
+  <li><b>Formeln (nur im Chart):</b> <code>fan_lo80</code>, <code>fan_hi80</code> (Kurse am Ende des
+  Horizonts), <code>fan_width80</code> (Breite in % vom Kurs).</li>
+</ul>
+<p>Das blaue Band des Overlays <code>pre</code> ist dagegen <b>keine Prognose</b>: Es schätzt die
+Schlusskurse der letzten 10 bekannten Tage.</p>
+
 <h2>Band-Overlays &amp; handelsfreie Zeiten</h2>
 <p>Mehrere Overlays zeichnen <b>gefüllte Bänder oder Wolken</b> um den Kurs, z.&nbsp;B.:</p>
 <ul>

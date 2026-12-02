@@ -2524,3 +2524,14 @@ sonst nur `mtt_rs` geaendert (Neu-Ranking).
 um 5-20 % (2020-2022) — das sind nachtraegliche Dividenden-/Split-Anpassungen von Yahoo, kein
 Intraday-Stand. Neu rechnen wuerde die Backtest-Historie dieser Jahre umschreiben (`/init /year:` waere
 der Weg, falls gewollt).
+
+## Vorhersagekorridor: Overlay `fan` (2026-12-02)
+
+- `tradinglib/indicator/fan.py`: Faecher 1..20 Handelstage (50/80/95 %) aus EWMA-Vola mit Rueckkehr zur
+  langjaehrigen Varianz (0,98) und kausalen empirischen Quantilen. Keine Richtung. Nur Tagescharts, ab 500
+  bekannten Bewegungen. Tagesspruenge > -40 %/+67 % zaehlen als Datenfehler. Spalten `fan_lo80/hi80/width80`
+  nur live, nicht in `asset_simulation`.
+- `tiny_chart._future_view`: Overlays mit `future_end`/`future_range` erweitern Zoom-Achse und y-Bereich.
+- Messung (25 Werte ab 2009): 80-%-Band ohne Krisen 78-80 %, in Krisen 75-76 % (1 T) / 68-71 % (20 T).
+- `pre.py`: blaues Band ist keine Prognose (enthielt den aktuellen Kurs nur in 33 % der Faelle);
+  3-Tage-Prognose nicht besser als "Kurs bleibt gleich". Markov verbessert den Korridor nicht.

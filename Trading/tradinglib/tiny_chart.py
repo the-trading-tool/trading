@@ -112,6 +112,26 @@ class tiny_chart(gt.GraphTools):
     ZOOM_FACTOR_MIN = 1.0
     ZOOM_FACTOR_MAX = 50.0
 
+    def _future_view(self, low, high):
+        """(end date or None, low, high) widened for overlays drawing past the last bar.
+
+        An overlay opts in with ``future_end`` / ``future_range`` (see indicator/fan.py).
+        """
+        end = None
+        for name in self.add_overlays or []:
+            if name in (self.no_plot_overlays or []):
+                continue
+            inst = getattr(getattr(self, 'fd', None), name, None)
+            date = getattr(inst, 'future_end', None)
+            span = getattr(inst, 'future_range', None)
+            if date is None or span is None:
+                continue
+            date = pd.Timestamp(date)
+            end = date if end is None or date > end else end
+            low = span[0] if span[0] < low else low
+            high = span[1] if span[1] > high else high
+        return (end.strftime('%Y-%m-%d') if end is not None else None), low, high
+
     def _zoom_factor(self) -> float:
         """Zoomfaktor: expliziter Parameter vor Konfiguration vor Default.
 
@@ -570,6 +590,7 @@ class tiny_chart(gt.GraphTools):
                 if lows.notna().any() and highs.notna().any():
                     minv = float(lows.min())
                     maxv = float(highs.max())
+                    _, minv, maxv = self._future_view(minv, maxv)
                     padding = (maxv - minv) * 0.05 if maxv > minv else 1.0
                     try:
                         self.fig.update_yaxes(range=[minv - padding, maxv + padding], row=1, col=1)
@@ -894,7 +915,7 @@ class tiny_chart(gt.GraphTools):
 
                 self.fig.update_xaxes(
                     type="date", 
-                    range=[start, end]
+                    range=[start, self._future_view(0, 0)[0] or end]
                     )
 
                 # DataFrame auf Zoom-Bereich filtern
@@ -903,6 +924,7 @@ class tiny_chart(gt.GraphTools):
                 # Min/Max der sichtbaren Y-Werte berechnen
                 min = visible_df['Low'].min()
                 max = visible_df['High'].max()
+                _, min, max = self._future_view(min, max)
                 padding = (max - min) * 0.05
                 self.fig.update_yaxes(
                     range=[min-padding, max+padding],
