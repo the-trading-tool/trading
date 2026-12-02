@@ -100,6 +100,7 @@ _START_PAGE_ROUTES = {
     'four_ps':         {'four_ps': 'true'},
     'candidates':      {'candidates': 'true'},
     'risk_profile':    {'risk_profile': 'true'},
+    'briefing':        {'briefing': 'true'},
 }
 
 # Server-side mobile detection via the request User-Agent. Not 100 % (recent
@@ -829,11 +830,13 @@ class TradingApp:
 
             # ── Portfolio ───────────────────────────────────────────────────────
             # Admins see the whole group; everybody sees the withdrawal simulator in it.
-            _pf_admin = self.is_admin and any(_sb_items.get(k) for k in ('strategy_finder', 'multi', 'trading', 'own_trades'))
+            _pf_admin = self.is_admin and any(_sb_items.get(k) for k in ('briefing', 'strategy_finder', 'multi', 'trading', 'own_trades'))
             if _pf_admin or _sb_items.get('withdrawal'):
-                _pf_open = bool(st.session_state.get('_nav_params', {}).get('withdrawal'))
+                _pf_open = any(st.session_state.get('_nav_params', {}).get(k) for k in ('withdrawal', 'briefing'))
                 with st.sidebar.expander(t('nav.group_portfolio'), expanded=_pf_open):
                     if self.is_admin:
+                        if _sb_items.get('briefing'):
+                            _nav(t('nav.briefing'), briefing='true')
                         if _sb_items.get('strategy_finder') and STRATEGY_ENGINE_AVAILABLE and has_feature(FEATURE_STRATEGY_ENGINE):
                             _nav(t('nav.strategy_finder'), strategy_finder='true')
                         if _sb_items.get('multi') and STRATEGY_ENGINE_AVAILABLE and has_feature(FEATURE_STRATEGY_ENGINE):
@@ -1227,6 +1230,16 @@ class TradingApp:
                                 render_compound_simulation()
                             except Exception as e:
                                 st.error(t('error.load_compound_sim', error=e))
+                    elif parms.get('briefing') and self.is_admin:
+                        self.set_page_config(t('page.briefing'))
+                        try:
+                            from tradinglib.briefing_page import render as render_briefing
+                            render_briefing(username=self.username, db_path='database',
+                                            date=parms.get('date'), kind=parms.get('kind'),
+                                            is_admin=self.is_admin)
+                        except Exception as e:
+                            self.logger.exception('briefing page failed')
+                            st.error(t('error.load_briefing', error=e))
                     elif parms.get('withdrawal'):
                         self.set_page_config(t('page.withdrawal_simulation'))
                         try:

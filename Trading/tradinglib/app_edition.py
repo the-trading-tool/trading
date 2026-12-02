@@ -84,6 +84,7 @@ _ROUTE_PARAMS = (
     'admin', 'live_chart', 'performance', 'multi', 'own_trades',
     'strategy_finder', 'trading', 'rotation', 'rotation_hub', 'market_overview',
     'correlation', 'compound', 'withdrawal', 'marketmap', 'summary', 'candidates', 'four_ps',
+    'briefing',
     'risk_profile',
     'option_calc',
     'upgrade',
