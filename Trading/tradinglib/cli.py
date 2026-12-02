@@ -178,6 +178,12 @@ def parse_args(argv=None) -> Dict[str, Any]:
                 result['tickers'] = suf
             if pref == 'purge_h60':
                 result['purge_h60'] = True
+            if pref == 'stale':
+                result['stale'] = True   # recompute_sim_rows: rows whose close != day_data
+            if pref == 'since' and suf:
+                result['since'] = suf    # recompute_sim_rows /stale: first day (YYYY-MM-DD)
+            if pref == 'simdb' and suf is not None:
+                result['simdb'] = suf    # recompute_sim_rows /stale: '' | all | etp
             if pref == 'build':
                 result['build'] = True
             if pref == 'update':

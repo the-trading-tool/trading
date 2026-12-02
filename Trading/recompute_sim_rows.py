@@ -28,6 +28,16 @@ Every simulation database is copied with VACUUM INTO before its first write.
     python recompute_sim_rows.py /apply /tickers:MSFT     # write, targeted
     python recompute_sim_rows.py /apply /year:2024        # write, one database
     python recompute_sim_rows.py /apply                   # write, all databases
+
+/stale is a second, independent mode: it recomputes the rows of the
+current-year databases (asset_simulation_.db, _all, _etp) whose stored close
+differs from day_data.Close -- left over from the old "first computation of a
+day wins" rule (see stale_plan). Rows are updated in place (upsert), other
+columns survive; each database is copied with VACUUM INTO first.
+
+    python recompute_sim_rows.py /stale                   # dry run
+    python recompute_sim_rows.py /stale /apply /worker:3  # write
+    python recompute_sim_rows.py /stale /apply /simdb:all /since:2026-06-01
 """
 import concurrent.futures
 import glob
@@ -180,6 +190,142 @@ def write_ticker(db, ticker, start, end, rows, nulls=None):
         raise
 
 
+STALE_TOL = 5e-4   # relative close difference that marks a row as stale
+
+
+def _day_closes(path):
+    """Series 'YYYY-MM-DD' -> Close of a yf_*.db, or None."""
+    try:
+        with closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True)) as conn:
+            df = pd.read_sql_query("SELECT Date, Close FROM day_data", conn)
+    except Exception:
+        return None
+    return df.assign(d=df.Date.str[:10]).groupby('d').Close.last()
+
+
+def stale_plan(sim_path, db_dir, since, only=None, tol=STALE_TOL):
+    """{ticker: set of 'YYYY-MM-DD'} whose stored close differs from day_data.
+
+    Until 2026-11-28 asset_perf2 kept the FIRST computation of a day, so rows of
+    the 16:00 run (US intraday) stayed for good. Recomputing exactly those days
+    gives the values a run after the close writes today.
+    """
+    with closing(open_db(sim_path, readonly=True)) as conn:
+        sim = pd.read_sql_query(f"SELECT ticker, Date, close FROM {TABLE} WHERE Date >= ?",
+                                conn, params=(f"{since} 00:00:00",))
+    sim['d'] = sim.Date.str[:10]
+    plan = {}
+    for ticker, g in sim.groupby('ticker'):
+        if only and ticker not in only:
+            continue
+        closes = _day_closes(os.path.join(db_dir, f'yf_{ticker}.db'))
+        if closes is None:
+            continue
+        m = g.join(closes.rename('C'), on='d')
+        m = m[m.C.notna() & m.close.notna() & (m.C != 0)]
+        bad = m[(m.close / m.C - 1).abs() > tol]
+        if len(bad):
+            plan[ticker] = set(bad.d)
+    return plan
+
+
+def run_stale(args, db_dir, only, apply, workers):
+    """/stale: recompute rows of the current-year databases whose close is stale.
+
+    Only databases computed with year '' (current year, _all, _etp): in the year
+    databases a different close mostly means dividends/splits adjusted later,
+    and recomputing would rewrite years of backtest history.
+    """
+    import asset_perf2
+    from tradinglib import minervini
+
+    since = str(args.get('since') or f"{datetime.now().year}-01-01")[:10]
+    backup_dir = os.path.join(db_dir, f"backup_sim_stale_{datetime.now():%Y%m%d}")
+    report = []
+    for name, year in databases(db_dir, None, False):
+        if year != '' or (args.get('simdb') is not None and name != f"{TABLE}_{args['simdb']}.db"):
+            continue
+        sim_path = os.path.join(db_dir, name)
+        plan = stale_plan(sim_path, db_dir, since, only)
+        n_rows = sum(len(v) for v in plan.values())
+        logger.info("%s: %d tickers, %d stale rows since %s", name, len(plan), n_rows, since)
+        if not apply or not plan:
+            report += [dict(db=name, ticker=t, stale=len(d), written=0, error='dry')
+                       for t, d in plan.items()]
+            continue
+
+        os.makedirs(backup_dir, exist_ok=True)
+        target = os.path.join(backup_dir, name)
+        if not os.path.exists(target):
+            t0 = time.time()
+            with closing(sqlite3.connect(sim_path, timeout=600)) as conn:
+                conn.execute("VACUUM INTO ?", (target,))
+            logger.info("%s: backup in %.0fs", name, time.time() - t0)
+
+        db = Db_tools(db_path='database', database_name=name)
+        # Scheduled asset_perf2 runs write the same file (one short transaction
+        # at their end); wait for them instead of failing.
+        db.conn.execute("PRAGMA busy_timeout = 600000")
+        t0, done, known = time.time(), 0, None
+        order = sorted(plan, key=lambda t: -len(plan[t]))
+        try:
+            with concurrent.futures.ProcessPoolExecutor(max_workers=workers) as ex:
+                futures = {ex.submit(asset_perf2.process_symbol, t, True, False, year=year,
+                                     init=False, only_dates=plan[t]): t for t in order}
+                for fut in concurrent.futures.as_completed(futures):
+                    t = futures[fut]
+                    err, updated, inserted = '', 0, 0
+                    try:
+                        rows = fut.result()
+                        if not rows:
+                            err = 'no rows computed, old rows kept'
+                        else:
+                            keys = tuple(sorted({k for r in rows for k in r}))
+                            if keys != known:
+                                db.ensure_table_and_columns(list(keys), rows[0], TABLE,
+                                                            primary_key=False)
+                                db.conn.commit()
+                                known = keys
+                            try:
+                                for r in rows:
+                                    if asset_perf2.upsert_sim_row(db.cursor, TABLE, r):
+                                        updated += 1
+                                    else:
+                                        inserted += 1
+                                db.conn.commit()
+                            except Exception:
+                                db.conn.rollback()
+                                raise
+                    except Exception as e:
+                        err = f"{type(e).__name__}: {e}"[:160]
+                    done += 1
+                    if err:
+                        logger.warning("%s %s: %s", name, t, err)
+                    if done % 100 == 0 or done == len(plan):
+                        logger.info("%s: %d/%d tickers, %.0fs", name, done, len(plan), time.time() - t0)
+                    report.append(dict(db=name, ticker=t, stale=len(plan[t]),
+                                       written=updated + inserted, inserted=inserted, error=err))
+        finally:
+            db.close()
+
+        first = min(min(d) for d in plan.values())
+        try:
+            n = minervini.update_rs(sim_path, since=first)
+            logger.info("%s: RS rating re-ranked since %s (%d rows)", name, first, n)
+        except Exception as e:
+            logger.warning("%s: RS rating update failed: %s", name, e)
+
+    out = pd.DataFrame(report)
+    if len(out):
+        logger.info("total: %d stale rows, %d written, %d tickers with errors",
+                    int(out.stale.sum()), int(out.written.sum()),
+                    int((~out.error.isin(['', 'dry'])).sum()))
+        if apply:
+            path = os.path.join(backup_dir, f"report_{datetime.now():%H%M%S}.csv")
+            out.to_csv(path, index=False)
+            logger.info("Report: %s", path)
+
+
 def main():
     args = cli.parse_args()
     logging_config.configure_logging(to_console=args.get('log_to_console', True),
@@ -190,6 +336,8 @@ def main():
     only = {t.strip() for t in str(only).split(',') if t.strip()} if only else None
     workers = int(args.get('worker') or 2)
     db_dir = _db_dir()
+    if args.get('stale'):
+        return run_stale(args, db_dir, only, apply, workers)
     backup_dir = os.path.join(db_dir, f"backup_sim_recompute_{datetime.now():%Y%m%d}")
 
     first = first_changes(db_dir)

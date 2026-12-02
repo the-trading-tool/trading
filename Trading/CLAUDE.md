@@ -2511,3 +2511,16 @@ geschriebener Kopie, Zeilenzahl gleich, keine Duplikate; 42 der 199 hatten vorhe
 **Folge:** ab jetzt ueberschreibt jeder Lauf die Tage seines Fensters (Standard: letzte ~6 Tage,
 `/init`: das Jahr). Aeltere Zeilen behalten ihren Erststand, bis sie neu gerechnet werden
 (`/init` je DB oder `recompute_sim_rows.py`).
+
+**Altzeilen neu gerechnet (2026-11-30):** `recompute_sim_rows.py /stale [/apply] [/simdb:''|all|etp]
+[/since:YYYY-MM-DD] [/tickers:]` sucht in den Datenbanken des laufenden Jahres (`_`, `_all`, `_etp`)
+Zeilen, deren `close` mehr als 0,05 % von `day_data.Close` abweicht, rechnet genau diese Tage mit
+`process_symbol(only_dates=…)` neu und schreibt per `upsert_sim_row` (andere Spalten bleiben);
+vorher `VACUUM INTO backup_sim_stale_<Datum>/`, danach `update_rs` ab dem fruehesten Tag.
+Scan vor dem Lauf (read-only): `_` 65.174 Zeilen (3.357 Ticker), `_all` 99.152 (4.749), `_etp` 4.565
+(176), fast alle ab Juni 2026. Kopie-Test mit 6 Tickern: 106 Zeilen neu, danach 0 Abweichungen,
+sonst nur `mtt_rs` geaendert (Neu-Ranking).
+**Bewusst nicht** fuer `asset_simulation_2020…2025`: dort weichen 1-14 % der Zeilen ab, ueberwiegend
+um 5-20 % (2020-2022) — das sind nachtraegliche Dividenden-/Split-Anpassungen von Yahoo, kein
+Intraday-Stand. Neu rechnen wuerde die Backtest-Historie dieser Jahre umschreiben (`/init /year:` waere
+der Weg, falls gewollt).
