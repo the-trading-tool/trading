@@ -47,11 +47,13 @@ class PushoverNotifier:
         return False
 
     def send_notification(self, ticker: str, price: float, date: str, message: str = "",
-                          title: str = "Trade processor", url: str = "", url_title: str = ""):
+                          title: str = "Trade processor", url: str = "", url_title: str = "",
+                          html: bool = False):
         """Send a Pushover push notification and persist deduplication state on success.
 
         ``url``/``url_title`` render as a tappable action in the push — used by the
         order staging job to link straight into the broker's trade dialog.
+        ``html=True`` lets the message use Pushover's HTML subset (<a href>, <b>, ...).
 
         Returns True when the notification was sent, False when skipped (already sent)
         or when the HTTP request failed.
@@ -71,6 +73,8 @@ class PushoverNotifier:
             "title": f"{hostname}:{title}",
             "message": message,
         }
+        if html:
+            data["html"] = 1
         if url:
             data["url"] = url
             # Pushover shows the raw URL when no title is given — for a broker

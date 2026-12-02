@@ -213,12 +213,21 @@ def _ensure_own_trades_trails_table(conn) -> None:
         conn.execute("ALTER TABLE own_trades_trails ADD COLUMN currency TEXT")
 
 
-def _read_prev_hwm(conn, ticker: str, system_currency: str, entry: float) -> float:
+# A stored mark this many times above both entry and current price is a unit
+# error (pence booked as euros), not a real high: CNA.L carried 148.50 against a
+# price of 1.86 EUR after a run on 2026-11-27.
+HWM_UNIT_ERROR_FACTOR = 20.0
+
+
+def _read_prev_hwm(conn, ticker: str, system_currency: str, entry: float,
+                   current: float | None = None) -> float:
     """Stored high-water mark for *ticker*, or the entry price as the seed.
 
     A stored mark counts only when it was written in the current system
     currency. Anything else — including the rows from before the column existed
-    — is dropped rather than carried forward in the wrong unit.
+    — is dropped rather than carried forward in the wrong unit. The same applies
+    to a mark far above entry and current price (see HWM_UNIT_ERROR_FACTOR):
+    since the mark only rises, such a value would otherwise stay forever.
     """
     try:
         row = conn.execute(
@@ -234,7 +243,194 @@ def _read_prev_hwm(conn, ticker: str, system_currency: str, entry: float) -> flo
         logger.info('trailing stop %s: dropping high-water mark in %r (system is %r)',
                     ticker, stored_ccy or 'unknown', system_currency)
         return entry
-    return float(row[0])
+    stored = float(row[0])
+    ref = max(float(entry or 0), float(current or 0))
+    if ref > 0 and stored > ref * HWM_UNIT_ERROR_FACTOR:
+        logger.warning('trailing stop %s: dropping implausible high-water mark %.4f '
+                       '(entry %.4f, current %.4f)', ticker, stored, entry, current or 0)
+        return entry
+    return stored
+
+
+# Per-user setting: ATR multiple for the own-trades trailing stops. Used by the
+# Risk tab and by the daily job (notify_own_trails.py).
+TRAIL_MULT_KEY = 'own_trail_atr_mult'
+DEFAULT_TRAIL_MULT = 2.5
+
+
+def trail_atr_mult(sys_config=None) -> float:
+    """Stored ATR multiple (falls back to 2.5 for missing or invalid values)."""
+    try:
+        value = float(sys_config.get_value(TRAIL_MULT_KEY, DEFAULT_TRAIL_MULT))
+    except Exception:
+        return DEFAULT_TRAIL_MULT
+    return value if 0.5 <= value <= 10.0 else DEFAULT_TRAIL_MULT
+
+
+def update_trails(db_path: str = 'database', system_currency: str = 'EUR',
+                  atr_mult: float = DEFAULT_TRAIL_MULT, workers: int = 8) -> dict:
+    """Recompute the ATR trailing stop of every open own-trades position (no Streamlit).
+
+    stop = high-water mark - atr_mult x ATR, in the system currency; the mark only
+    rises (seeded with the entry price). Returns ``positions`` (open count),
+    ``updated``, ``no_price`` and ``fx_failed`` (tickers).
+    """
+    import sqlite3
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+    from tradinglib.tools import Tools
+
+    out = {'positions': 0, 'updated': [], 'no_price': [], 'fx_failed': []}
+    positions = _get_open_positions_for_trails(db_path)
+    out['positions'] = len(positions)
+    if not positions:
+        return out
+    tickers = [p['ticker'] for p in positions]
+    prices = {}
+    with ThreadPoolExecutor(max_workers=max(1, min(workers, len(tickers)))) as ex:
+        futs = {ex.submit(_get_current_price, tk, db_path): tk for tk in tickers}
+        for fut in as_completed(futs):
+            try:
+                prices[futs[fut]] = fut.result()
+            except Exception:
+                prices[futs[fut]] = 0.0
+
+    now_ts = dt.datetime.now().isoformat()
+    db_file = Tools().get_path(path=db_path, file_name='trades.db')
+    with sqlite3.connect(db_file) as conn:
+        _ensure_own_trades_trails_table(conn)
+        for pos in positions:
+            ticker = pos['ticker']
+            entry = pos['avg_price']
+            current = prices.get(ticker, 0.0) or 0.0
+            if current <= 0:
+                out['no_price'].append(ticker)
+                continue
+            atr, atr_ccy = _get_atr_for_own_trades(ticker, db_path)
+            # The entry price comes from trades.db and is booked in the SETTLEMENT
+            # currency (Scalable books EUR even for an LSE listing). Price and ATR
+            # come from the local series and the simulation, both in the LISTING
+            # currency. Without this conversion the stop compared pence against
+            # euros: AAF.L showed an entry of 4.11 against a price of 333.80.
+            _ccy = atr_ccy or _native_currency_from_info(ticker, db_path)
+            _rate = _native_to_system_rate(_ccy, system_currency)
+            if _rate is None:
+                # No rate -> no honest stop level. Leave the row alone.
+                out['fx_failed'].append(f'{ticker} ({_ccy})')
+                continue
+            if _rate != 1.0:
+                current = current / _rate
+                atr = atr / _rate
+
+            prev_hwm = _read_prev_hwm(conn, ticker, system_currency, entry, current)
+            new_hwm = max(prev_hwm, current)
+            if atr > 0:
+                trail_stop = round(new_hwm - atr_mult * atr, 4)
+            else:
+                trail_stop = round(new_hwm * 0.92, 4)
+            breached = 1 if current <= trail_stop else 0
+            conn.execute("""
+                INSERT INTO own_trades_trails
+                    (ticker, entry_price, high_water_mark, trail_stop,
+                     atr, atr_mult, last_price, breached, updated_at, currency)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(ticker) DO UPDATE SET
+                    entry_price     = excluded.entry_price,
+                    high_water_mark = excluded.high_water_mark,
+                    trail_stop      = excluded.trail_stop,
+                    atr             = excluded.atr,
+                    atr_mult        = excluded.atr_mult,
+                    last_price      = excluded.last_price,
+                    breached        = excluded.breached,
+                    updated_at      = excluded.updated_at,
+                    currency        = excluded.currency
+            """, (ticker, entry, new_hwm, trail_stop, atr, atr_mult, current,
+                  breached, now_ts, system_currency))
+            out['updated'].append(ticker)
+    return out
+
+
+def rebuild_high_water_marks(db_path: str = 'database', system_currency: str = 'EUR') -> dict:
+    """Set each open position's high-water mark to the highest daily close since its buy.
+
+    The regular update only sees the prices of its own runs, so highs between two
+    runs are missing (and a mark stored in a wrong unit never goes away). This
+    rebuilds the mark from the local daily closes since the oldest buy lot still
+    held (FIFO), converted at the current rate like update_trails, and never below
+    the entry price. Run update_trails afterwards to recompute the stops.
+    Returns ``{ticker: (old_mark_or_None, new_mark)}``; skipped tickers are absent.
+    """
+    import sqlite3
+    from tradinglib.portfolio_analysis import _fetch_close_series_for_portfolio, fifo_open_lots
+    from tradinglib.tools import Tools
+
+    db_file = Tools().get_path(path=db_path, file_name='trades.db')
+    with sqlite3.connect(db_file) as conn:
+        raw = pd.read_sql_query('SELECT * FROM trades ORDER BY timestamp ASC', conn)
+    raw.columns = [c.strip() for c in raw.columns]
+    raw = raw.rename(columns={c: c.lower() for c in raw.columns
+                              if c.lower() in ('ticker', 'timestamp', 'action', 'shares', 'price')})
+    raw['action'] = raw['action'].astype(str).str.lower().str.strip()
+    raw['_ticker'] = raw['ticker'].astype(str).str.upper().str.strip()
+    raw = raw[raw['action'].isin(['buy', 'sell'])]
+
+    out = {}
+    with sqlite3.connect(db_file) as conn:
+        _ensure_own_trades_trails_table(conn)
+        for pos in _get_open_positions_for_trails(db_path):
+            ticker, entry = pos['ticker'], float(pos['avg_price'])
+            lots = fifo_open_lots(raw[raw['_ticker'] == ticker][['timestamp', 'action', 'shares', 'price']])
+            if not lots:
+                continue
+            since = pd.to_datetime(lots[0]['timestamp'], errors='coerce').normalize()
+            closes = _fetch_close_series_for_portfolio(ticker, db_path)
+            if closes is None or closes.empty or pd.isna(since):
+                continue
+            idx = pd.to_datetime(closes.index, errors='coerce')
+            try:
+                idx = idx.tz_localize(None)
+            except (TypeError, AttributeError):
+                pass
+            window = pd.to_numeric(pd.Series(closes.values, index=idx), errors='coerce')
+            window = window[window.index >= since].dropna()
+            if window.empty:
+                continue
+            _, atr_ccy = _get_atr_for_own_trades(ticker, db_path)
+            rate = _native_to_system_rate(atr_ccy or _native_currency_from_info(ticker, db_path),
+                                          system_currency)
+            if rate is None:
+                continue
+            new = max(float(window.max()) / rate, entry)
+            row = conn.execute('SELECT high_water_mark FROM own_trades_trails WHERE ticker=?',
+                               (ticker,)).fetchone()
+            conn.execute("""
+                INSERT INTO own_trades_trails (ticker, entry_price, high_water_mark, currency)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(ticker) DO UPDATE SET high_water_mark = excluded.high_water_mark,
+                                                  currency = excluded.currency
+            """, (ticker, entry, new, system_currency))
+            out[ticker] = (float(row[0]) if row and row[0] is not None else None, new)
+    return out
+
+
+def load_trails(db_path: str = 'database', tickers=None) -> pd.DataFrame:
+    """Stored trail rows (optionally only *tickers*) with gain and distance to the stop."""
+    import sqlite3
+    from tradinglib.tools import Tools
+    db_file = Tools().get_path(path=db_path, file_name='trades.db')
+    with sqlite3.connect(db_file) as conn:
+        _ensure_own_trades_trails_table(conn)
+        df = pd.read_sql_query(
+            'SELECT ticker, entry_price, last_price, high_water_mark, trail_stop, '
+            'atr, atr_mult, breached, updated_at, currency FROM own_trades_trails '
+            'ORDER BY ticker', conn)
+    if tickers is not None:
+        df = df[df['ticker'].isin(list(tickers))]
+    df = df.reset_index(drop=True)
+    df['gain_pct'] = np.where(df['entry_price'] > 0,
+                              (df['last_price'] / df['entry_price'] - 1) * 100, 0.0).round(2)
+    df['dist_to_trail'] = np.where(df['trail_stop'] > 0,
+                                   (df['last_price'] / df['trail_stop'] - 1) * 100, 0.0).round(2)
+    return df
 
 
 class OwnTradesManager:
@@ -734,10 +930,10 @@ def render_trade_entry(region=st, db_path: str = 'database', system_currency: st
         pass
 
 
-def render_risk_management(region=st, db_path: str = 'database', system_currency: str = 'EUR'):
+def render_risk_management(region=st, db_path: str = 'database', system_currency: str = 'EUR',
+                           sys_config=None):
     """Risk Management tab: position sizing calculator + trailing stop management."""
     import sqlite3
-    from concurrent.futures import ThreadPoolExecutor, as_completed as _as_completed
     r = region
 
     # ── 1. Position Sizing Calculator ──────────────────────────────────────────
@@ -776,94 +972,31 @@ def render_risk_management(region=st, db_path: str = 'database', system_currency
     trail_c1, trail_c2, _ = r.columns([1, 1, 2])
     atr_mult = trail_c1.number_input(
         _t('own_trades.trail_atr_mult'),
-        min_value=0.5, max_value=10.0, value=2.5, step=0.1, format='%.1f',
-        key='rm_trail_mult',
+        min_value=0.5, max_value=10.0, value=float(trail_atr_mult(sys_config)), step=0.1,
+        format='%.1f', key='rm_trail_mult', help=_t('own_trades.trail_atr_mult_help'),
     )
     do_update = trail_c2.button(_t('own_trades.trail_update_btn'), key='rm_trail_update')
 
     if do_update:
-        positions = _get_open_positions_for_trails(db_path)
-        if not positions:
-            r.info(_t('own_trades.trail_no_positions'))
-        else:
-            tickers = [p['ticker'] for p in positions]
-            with st.spinner('Loading prices …'):
-                with ThreadPoolExecutor(max_workers=min(8, len(tickers))) as ex:
-                    futs = {ex.submit(_get_current_price, t, db_path): t for t in tickers}
-                    prices = {}
-                    for fut in _as_completed(futs):
-                        tk = futs[fut]
-                        try:
-                            prices[tk] = fut.result()
-                        except Exception:
-                            prices[tk] = 0.0
-
-            now_ts = dt.datetime.now().isoformat()
-            _fx_failed: list = []
+        # Saved on the button only (no on_change); the daily job reads it.
+        if sys_config is not None:
             try:
-                from tradinglib.tools import Tools
-                db_file = Tools().get_path(path=db_path, file_name='trades.db')
-                with sqlite3.connect(db_file) as conn:
-                    _ensure_own_trades_trails_table(conn)
-                    for pos in positions:
-                        ticker  = pos['ticker']
-                        entry   = pos['avg_price']
-                        current = prices.get(ticker, 0.0)
-                        atr, atr_ccy = _get_atr_for_own_trades(ticker, db_path)
-
-                        if current <= 0:
-                            continue
-
-                        # The entry price comes from trades.db and is booked in the
-                        # SETTLEMENT currency (Scalable books EUR even for an LSE
-                        # listing). The current price and the ATR come from the local
-                        # series and the simulation, both in the LISTING currency.
-                        # Without this conversion the stop compared pence against
-                        # euros: AAF.L showed an entry of 4.11 against a price of
-                        # 333.80 and a gain of +8021 %.
-                        _ccy = atr_ccy or _native_currency_from_info(ticker, db_path)
-                        _rate = _native_to_system_rate(_ccy, system_currency)
-                        if _rate is None:
-                            # No rate -> no honest stop level. Leave the row alone.
-                            _fx_failed.append(f'{ticker} ({_ccy})')
-                            continue
-                        if _rate != 1.0:
-                            current = current / _rate
-                            atr = atr / _rate
-
-                        prev_hwm = _read_prev_hwm(conn, ticker, system_currency, entry)
-                        new_hwm  = max(prev_hwm, current)
-
-                        if atr > 0:
-                            trail_stop = round(new_hwm - atr_mult * atr, 4)
-                        else:
-                            trail_stop = round(new_hwm * 0.92, 4)
-
-                        breached = 1 if current <= trail_stop else 0
-                        conn.execute("""
-                            INSERT INTO own_trades_trails
-                                (ticker, entry_price, high_water_mark, trail_stop,
-                                 atr, atr_mult, last_price, breached, updated_at, currency)
-                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                            ON CONFLICT(ticker) DO UPDATE SET
-                                entry_price     = excluded.entry_price,
-                                high_water_mark = excluded.high_water_mark,
-                                trail_stop      = excluded.trail_stop,
-                                atr             = excluded.atr,
-                                atr_mult        = excluded.atr_mult,
-                                last_price      = excluded.last_price,
-                                breached        = excluded.breached,
-                                updated_at      = excluded.updated_at,
-                                currency        = excluded.currency
-                        """, (ticker, entry, new_hwm, trail_stop, atr, atr_mult, current,
-                              breached, now_ts, system_currency))
-            except Exception as e:
-                r.error(f'Error updating trails: {e}')
-
-            _done = len([p for p in positions if prices.get(p['ticker'], 0) > 0]) - len(_fx_failed)
-            r.success(_t('own_trades.trail_updated', n=max(0, _done)))
-            if _fx_failed:
-                r.warning(_t('own_trades.trail_no_fx', tickers=', '.join(_fx_failed),
+                sys_config.set_value(TRAIL_MULT_KEY, float(atr_mult))
+            except Exception:
+                logger.debug('trailing stop: saving the ATR multiple failed', exc_info=True)
+        try:
+            with st.spinner('Loading prices …'):
+                res = update_trails(db_path, system_currency, float(atr_mult))
+        except Exception as e:
+            r.error(f'Error updating trails: {e}')
+            res = None
+        if res is not None:
+            if not res['positions']:
+                r.info(_t('own_trades.trail_no_positions'))
+            else:
+                r.success(_t('own_trades.trail_updated', n=len(res['updated'])))
+            if res['fx_failed']:
+                r.warning(_t('own_trades.trail_no_fx', tickers=', '.join(res['fx_failed']),
                              currency=system_currency))
 
     # ── Display stored trail state ─────────────────────────────────────────────

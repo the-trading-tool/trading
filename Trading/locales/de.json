@@ -246,6 +246,7 @@
   "own_trades.trail_header": "Trailing-Stop-Verwaltung",
   "own_trades.trail_caption": "ATR-basierte Trailing Stops für alle offenen Positionen. Verwendet den aktuellsten ATR aus der Simulations-Datenbank.",
   "own_trades.trail_atr_mult": "ATR-Multiplikator",
+  "own_trades.trail_atr_mult_help": "Wird beim Klick auf „Trailing Stops aktualisieren“ gespeichert. Der tägliche Job notify_own_trails.py rechnet mit demselben Wert und schickt eine Pushover-Meldung.",
   "own_trades.trail_update_btn": "Trailing Stops aktualisieren",
   "own_trades.trail_no_positions": "Keine offenen Positionen in trades.db gefunden.",
   "own_trades.trail_updated": "Trailing Stops für {n} Position(en) aktualisiert.",

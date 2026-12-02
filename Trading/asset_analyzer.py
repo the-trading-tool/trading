@@ -1075,6 +1075,7 @@ class TradingApp:
                                         region=tab_risk,
                                         db_path='database',
                                         system_currency=system_currency,
+                                        sys_config=self.sys_config,
                                     )
                                 with tab_review:
                                     if tab_review.open:
