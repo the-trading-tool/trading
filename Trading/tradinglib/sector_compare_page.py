@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import datetime as dt
 import logging
+import os
 import zlib
 from urllib.parse import quote
 
@@ -15,7 +16,9 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
-from tradinglib import sector_compare as sc
+# not 'from tradinglib import ...': after a file change Streamlit drops the module from
+# sys.modules, but the package attribute keeps the old one and would be handed out again
+import tradinglib.sector_compare as sc
 from tradinglib.i18n import t
 
 logger = logging.getLogger(__name__)
@@ -64,7 +67,9 @@ def default_indices(username: str, options: list[str]) -> list[str]:
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
-def _load(index_names: tuple, extra: tuple, db_path: str, currency: str, day: str) -> pd.DataFrame:
+def _load(index_names: tuple, extra: tuple, db_path: str, currency: str, day: str,
+          code: float) -> pd.DataFrame:
+    """*code*: change time of the core module, so a cached frame never misses new columns."""
     return sc.load(index_names, extra, db_path, currency)
 
 
@@ -307,7 +312,7 @@ def render(username: str = 'admin', db_path: str = 'database', currency: str = '
     held = _held(tuple(marked))
     with st.spinner(t('sc.loading')):
         frame = _load(tuple(sorted(chosen)), tuple(sorted(held)), db_path, currency,
-                      dt.date.today().isoformat())
+                      dt.date.today().isoformat(), os.path.getmtime(sc.__file__))
     ov = sc.overview(frame, period, held, by) if not frame.empty else pd.DataFrame()
     if ov.empty:
         st.info(t('sc.no_data'))

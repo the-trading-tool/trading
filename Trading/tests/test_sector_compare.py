@@ -328,6 +328,16 @@ def test_summary_sector_filter(db, monkeypatch):
     assert at.text[0].value == 'FUND'
 
 
+def test_page_picks_up_a_changed_core_module():
+    """The state after a hot reload: module gone from sys.modules, package attribute still old."""
+    import subprocess
+    code = ("import sys, tradinglib; import tradinglib.sector_compare as old; "
+            "del sys.modules['tradinglib.sector_compare']; "
+            "import tradinglib.sector_compare_page as page; assert page.sc is not old")
+    r = subprocess.run([sys.executable, '-c', code], cwd=ROOT, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr[-800:]
+
+
 def test_texts_and_wiring():
     page = (ROOT / 'tradinglib' / 'sector_compare_page.py').read_text(encoding='utf-8')
     keys = set(re.findall(r"""['"](sc\.[a-z0-9_]+)['"]""", page))
