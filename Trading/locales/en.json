@@ -3799,6 +3799,8 @@
   "pr.th.position_pct": "Single position max %",
   "pr.th.sector_pct": "Sector max %",
   "pr.th.currency_pct": "Currency max %",
+  "pr.th.home_currency_limit": "Apply the currency limit to the home currency ({currency}) as well",
+  "pr.th.home_currency_limit_help": "Off (default): the home currency is no currency risk and is not reported as a concentration. On: it is checked like any other currency. Once saved this also applies to the briefing, and the rebalancing proposal then shrinks positions in the home currency until the limit is met.",
   "pr.th.risk_share_factor": "Risk share > x times weight",
   "pr.th.risk_share_min": "… and at least % of portfolio risk",
   "pr.th_save": "Save thresholds",
@@ -4053,6 +4055,8 @@
   "brief.reb_r_sector": "above sector limit",
   "brief.reb_r_currency": "above currency limit",
   "brief.reb_r_underweight": "below target weight",
-  "brief.reb_caption": "A calculation rule, not investment advice: calm assets get more weight, lively ones less (target volatility of your risk profile, factor ½ to 2), cut to the limits of the portfolio review. Deviations up to 25 % of the target weight are left alone. This lowers volatility; our measurement found no return advantage. The home currency does not count as a concentration. Not added to because of an open warning: {no_buy}; not calculated because of price data: {no_touch}. Taxes and fees are not included, the realised profit/loss is before tax.",
+  "brief.reb_caption": "A calculation rule, not investment advice: calm assets get more weight, lively ones less (target volatility of your risk profile, factor ½ to 2), cut to the limits of the portfolio review. Deviations up to 25 % of the target weight are left alone. This lowers volatility; our measurement found no return advantage. {home} Not added to because of an open warning: {no_buy}; not calculated because of price data: {no_touch}. Taxes and fees are not included, the realised profit/loss is before tax.",
+  "brief.reb_home_exempt": "The home currency does not count as a concentration.",
+  "brief.reb_home_limited": "The currency limit also applies to the home currency (portfolio review setting).",
   "brief.reb_stops": "{n} positions ({value}) are below their trailing stop. By the stop rule they would be due entirely. The proposal above is separate and only shrinks positions that are too large."
 }

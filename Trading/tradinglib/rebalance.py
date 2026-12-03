@@ -9,7 +9,8 @@ Deliberate choices:
   would produce trades every week.
 * No trade inside the band (25 % of the target weight) or below the minimum size,
   unless a limit is exceeded.
-* The system currency is exempt from the currency limit -- it is no currency risk.
+* The system currency is exempt from the currency limit -- it is no currency risk --
+  unless the review option ``home_currency_limit`` is on.
 * Never buy more of a position with an open warning (breached stop, sell signal,
   two negative earnings surprises). Positions with broken price data are left alone.
 * Buys are paid from the sells only; what is left over stays cash.
@@ -62,8 +63,9 @@ def target_weights(pos: pd.DataFrame, profile: dict, thresholds: dict,
 
     # map, not Series.replace: replace() with a dict crashes under copy-on-write
     ccy = pos['currency'].map(lambda c: {'GBp': 'GBP', 'GBX': 'GBP'}.get(c, c))
+    home = '' if thresholds.get('home_currency_limit') else home_currency
     groups = [('sector', pos['sector'], float(thresholds['sector_pct']), {'Other', ''}),
-              ('currency', ccy, float(thresholds['currency_pct']), {'?', '', home_currency})]
+              ('currency', ccy, float(thresholds['currency_pct']), {'?', '', home})]
     for name, labels, limit, skip in groups:
         for label in labels.unique():
             if label in skip:
@@ -101,7 +103,8 @@ def propose(positions: pd.DataFrame, closes: dict, findings, profile: dict,
     risk figures and the counts of blocked and untouched positions.
     """
     empty = {'trades': [], 'sell': 0.0, 'buy': 0.0, 'cash': 0.0, 'n_no_buy': 0,
-             'n_no_touch': 0, 'before': {}, 'after': {}, 'realised': 0.0}
+             'n_no_touch': 0, 'before': {}, 'after': {}, 'realised': 0.0,
+             'home_exempt': not thresholds.get('home_currency_limit')}
     if positions is None or positions.empty or not profile:
         return empty
     from tradinglib.portfolio_review import COV_DAYS, _ann_vol, _returns
@@ -179,5 +182,6 @@ def propose(positions: pd.DataFrame, closes: dict, findings, profile: dict,
     return {'trades': trades, 'sell': sold, 'buy': bought, 'cash': sold - bought,
             'realised': float(sum(x['realised'] or 0.0 for x in trades)),
             'n_no_buy': len(no_buy - no_touch), 'n_no_touch': len(no_touch),
+            'home_exempt': empty['home_exempt'],
             'before': _depot_risk(pos['weight'].astype(float), returns),
             'after': _depot_risk(new_value / total * 100, returns)}

@@ -215,7 +215,10 @@ def _rebalance(src: str, d: dict, cur: str, weekly: bool):
                     **{k: st.column_config.NumberColumn(format='%.1f %%') for k in (
                         t('brief.reb_now'), t('brief.reb_target'), t('brief.reb_new'), t('brief.reb_vol90'))},
                     t('brief.reb_realised'): st.column_config.NumberColumn(format=f'%+.0f {cur}')})
-        st.caption(t('brief.reb_caption', no_buy=reb.get('n_no_buy', 0), no_touch=reb.get('n_no_touch', 0)))
+        # reports archived before the option existed were always calculated with the exemption
+        home = t('brief.reb_home_exempt' if reb.get('home_exempt', True) else 'brief.reb_home_limited')
+        st.caption(t('brief.reb_caption', home=home, no_buy=reb.get('n_no_buy', 0),
+                     no_touch=reb.get('n_no_touch', 0)))
         if src == 'own':
             hit = {f['ticker'] for f in d.get('findings', []) if f['rule'] == 'stop_breached'}
             if hit:

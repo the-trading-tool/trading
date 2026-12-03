@@ -60,6 +60,36 @@ def test_thresholds_are_configurable():
     assert not _rules(rv)
 
 
+def test_home_currency_is_exempt_unless_switched_on():
+    pos, prices = _base()                                   # 70 % USD, limit 60 %
+    assert 'currency_weight' not in _rules(pr.review(pos, prices, today=TODAY, home_currency='USD'))
+    assert 'currency_weight' in _rules(pr.review(pos, prices, today=TODAY, home_currency='EUR'))
+    assert 'currency_weight' in _rules(pr.review(pos, prices, today=TODAY, home_currency='USD',
+                                                 thresholds={'home_currency_limit': True}))
+
+
+def test_settings_round_trip_with_option(monkeypatch):
+    from tradinglib import system_config
+    store = {}
+
+    class Cfg:
+        def __init__(self, username='', **kw):
+            pass
+
+        def get_value(self, key, default=None):
+            return store.get(key, default)
+
+        def set_value(self, key, value):
+            store[key] = value
+
+    monkeypatch.setattr(system_config, 'SystemConfig', Cfg)
+    assert pr.settings('x')['home_currency_limit'] is False
+    store[pr.CONFIG_KEY] = {'currency_pct': 70.0}            # saved before the option existed
+    assert pr.settings('x')['home_currency_limit'] is False and pr.settings('x')['currency_pct'] == 70.0
+    pr.save_settings('x', {**pr.settings('x'), 'home_currency_limit': True})
+    assert pr.settings('x')['home_currency_limit'] is True and pr.settings('x')['currency_pct'] == 70.0
+
+
 def test_breached_stop_is_check_and_sorted_first():
     pos, prices = _base()
     stops = {'AAA': {'stop': 410.0, 'price': 400.0, 'updated': TODAY},

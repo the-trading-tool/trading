@@ -3799,6 +3799,8 @@
   "pr.th.position_pct": "Einzelwert max. %",
   "pr.th.sector_pct": "Sektor max. %",
   "pr.th.currency_pct": "Währung max. %",
+  "pr.th.home_currency_limit": "Währungsgrenze auch auf die eigene Währung ({currency}) anwenden",
+  "pr.th.home_currency_limit_help": "Aus (Vorgabe): Die eigene Währung ist kein Währungsrisiko und wird nicht als Klumpen gemeldet. An: Sie wird wie jede andere Währung geprüft. Nach dem Speichern gilt das auch für das Briefing, und der Rebalancing-Vorschlag verkleinert dann Positionen in der eigenen Währung, bis die Grenze eingehalten ist.",
   "pr.th.risk_share_factor": "Risikoanteil > x-faches Gewicht",
   "pr.th.risk_share_min": "… und mindestens % des Depotrisikos",
   "pr.th_save": "Schwellen speichern",
@@ -4053,6 +4055,8 @@
   "brief.reb_r_sector": "über Sektorgrenze",
   "brief.reb_r_currency": "über Währungsgrenze",
   "brief.reb_r_underweight": "unter Zielgewicht",
-  "brief.reb_caption": "Rechenregel, keine Anlageberatung: Ruhige Werte bekommen mehr Gewicht, schwankende weniger (Ziel-Vola deines Risikoprofils, Faktor ½ bis 2), begrenzt durch die Grenzen der Depot-Bewertung. Abweichungen bis 25 % vom Zielgewicht bleiben stehen. Das senkt Schwankung; ein Renditevorteil war in unserer Messung nicht nachweisbar. Die eigene Währung zählt nicht als Klumpen. Nicht nachgekauft wegen offener Warnung: {no_buy}; nicht gerechnet wegen Kursdaten: {no_touch}. Steuern und Gebühren sind nicht enthalten, der realisierte Gewinn/Verlust ist vor Steuern.",
+  "brief.reb_caption": "Rechenregel, keine Anlageberatung: Ruhige Werte bekommen mehr Gewicht, schwankende weniger (Ziel-Vola deines Risikoprofils, Faktor ½ bis 2), begrenzt durch die Grenzen der Depot-Bewertung. Abweichungen bis 25 % vom Zielgewicht bleiben stehen. Das senkt Schwankung; ein Renditevorteil war in unserer Messung nicht nachweisbar. {home} Nicht nachgekauft wegen offener Warnung: {no_buy}; nicht gerechnet wegen Kursdaten: {no_touch}. Steuern und Gebühren sind nicht enthalten, der realisierte Gewinn/Verlust ist vor Steuern.",
+  "brief.reb_home_exempt": "Die eigene Währung zählt nicht als Klumpen.",
+  "brief.reb_home_limited": "Die Währungsgrenze gilt auch für die eigene Währung (Einstellung der Depot-Bewertung).",
   "brief.reb_stops": "{n} Positionen ({value}) liegen unter ihrem Trailing Stop. Nach der Stop-Regel wären sie ganz fällig. Der Vorschlag oben ist davon getrennt und verkleinert nur zu große Positionen."
 }

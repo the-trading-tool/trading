@@ -98,6 +98,10 @@ def test_sector_limit_and_home_currency_exempt():
     # 100 % EUR is no currency risk for a EUR depot, but it is for a USD one
     th = {**WIDE, 'currency_pct': 60}
     assert rb.propose(pos, closes, [], PROFILE, th, home_currency='EUR')['trades'] == []
+    # ... unless the review option applies the limit to the home currency as well
+    lim = rb.propose(pos, closes, [], PROFILE, {**th, 'home_currency_limit': True}, home_currency='EUR')
+    assert lim['trades'] and all(x['reason'] == 'currency' for x in lim['trades'])
+    assert lim['home_exempt'] is False
     usd = rb.propose(pos, closes, [], PROFILE, th, home_currency='USD')
     assert usd['trades'] and all(x['reason'] == 'currency' for x in usd['trades'])
 

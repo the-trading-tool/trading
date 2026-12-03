@@ -203,7 +203,7 @@ def _positions(rv: pr.Review, system_currency: str) -> None:
     })
 
 
-def _settings(username: str) -> dict:
+def _settings(username: str, system_currency: str) -> dict:
     th = pr.settings(username)
     with st.expander(t('pr.settings')):
         st.caption(t('pr.settings_caption'))
@@ -213,6 +213,10 @@ def _settings(username: str) -> dict:
             step = 0.5 if key == 'risk_share_factor' else 1.0
             new[key] = col.number_input(t(f'pr.th.{key}'), min_value=0.0, max_value=100.0,
                                         value=float(th[key]), step=step, key=f'pr_th_{key}')
+        new['home_currency_limit'] = st.checkbox(
+            t('pr.th.home_currency_limit', currency=system_currency),
+            value=bool(th['home_currency_limit']), key='pr_th_home_currency_limit',
+            help=t('pr.th.home_currency_limit_help'))
         if st.button(t('pr.th_save'), key='pr_th_save'):
             pr.save_settings(username, new)
             st.success(t('pr.th_saved'))
@@ -268,7 +272,7 @@ def render(source: str, username: str = '', db_path: str = 'database',
         st.info(t('pr.empty'))
         return
 
-    thresholds = _settings(username)
+    thresholds = _settings(username, system_currency)
     profile = _profile(username)
     tickers = positions['ticker'].tolist()
     signals = _signals(tickers, username, db_path, source)
@@ -283,7 +287,7 @@ def render(source: str, username: str = '', db_path: str = 'database',
         rv = pr.review(positions, prices, stops=stops,
                        stop_tab=t(_STOP_TAB[source]) if source in _STOP_TAB else '',
                        signals=signals, quality=pr.load_quality(tickers, db_path),
-                       profile=profile, thresholds=thresholds)
+                       profile=profile, thresholds=thresholds, home_currency=system_currency)
 
     st.caption(t('pr.profile_line', profile=profile.get('label') or '–',
                  date=rv.metrics.get('price_date') or '–'))

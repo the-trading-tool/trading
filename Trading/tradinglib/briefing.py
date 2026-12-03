@@ -223,7 +223,7 @@ def depot_block(source: str, username: str, db_path: str, currency: str, lang: d
     rv = pr.review(pos, prices, stops=stops,
                    stop_tab=lang.get('own_trades.tab_risk', 'Risk'),
                    quality=quality, profile=prof or None, thresholds=pr.settings(username),
-                   today=today)
+                   today=today, home_currency=currency)
 
     rows, day_abs, week_abs = [], 0.0, 0.0
     weights = rv.positions.set_index('ticker')['weight'] if not rv.positions.empty else pd.Series()

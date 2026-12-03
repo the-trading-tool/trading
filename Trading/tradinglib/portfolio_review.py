@@ -57,6 +57,10 @@ THRESHOLDS = {
     'risk_share_factor': 2.0,   # risk share above this multiple of the weight ...
     'risk_share_min': 10.0,     # ... and at least this share of the depot risk
 }
+# Yes/no switches stored next to the thresholds.
+OPTIONS = {
+    'home_currency_limit': False,   # apply currency_pct to the system currency as well
+}
 CONFIG_KEY = 'portfolio_review'
 
 VOL_DAYS = 21               # same horizon as the stored ``vola`` and the profile bands
@@ -199,7 +203,7 @@ def _names(tickers) -> str:
 def review(positions: pd.DataFrame, prices: dict, stops: dict | None = None,
            stop_tab: str = '', signals: dict | None = None,
            quality: dict | None = None, profile: dict | None = None,
-           thresholds: dict | None = None, today=None) -> Review:
+           thresholds: dict | None = None, today=None, home_currency: str = '') -> Review:
     """Apply the rules to one depot.
 
     positions  ticker, longName, shares, positionValue (system currency), gainPct,
@@ -211,8 +215,10 @@ def review(positions: pd.DataFrame, prices: dict, stops: dict | None = None,
     signals    {ticker: {'action', 'last_sell', ...}} of the user's strategy; None = off
     quality    {ticker: 'leverage,surprise'} red flags of the quality score
     profile    risk_profile.resolve(...) -- for the per-position volatility band
+    home_currency  the system currency: no currency risk, so it is exempt from the
+               currency limit unless the option home_currency_limit is on; '' = none
     """
-    th = {**THRESHOLDS, **(thresholds or {})}
+    th = {**THRESHOLDS, **OPTIONS, **(thresholds or {})}
     today = pd.Timestamp(today or dt.date.today()).normalize()
     findings: list[Finding] = []
 
@@ -325,8 +331,9 @@ def review(positions: pd.DataFrame, prices: dict, stops: dict | None = None,
                                      'corr': '–' if np.isnan(mc) else f'{mc:.2f}'}))
     cur = pos['currency'].map(lambda c: _CCY_ALIAS.get(c, c))
     currencies = pos.assign(_c=cur).groupby('_c')['weight'].sum().sort_values(ascending=False)
+    exempt = {'?'} if th['home_currency_limit'] else {'?', _CCY_ALIAS.get(home_currency, home_currency)}
     for c, w in currencies.items():
-        if c != '?' and w > th['currency_pct']:
+        if c not in exempt and w > th['currency_pct']:
             findings.append(Finding('note', 'currency_weight', '',
                                     {'currency': c, 'weight': w, 'max': th['currency_pct']}))
 
@@ -538,13 +545,13 @@ def load_macro(currencies: pd.Series) -> pd.DataFrame:
 
 
 def settings(username: str) -> dict:
-    """The user's thresholds, filled up with the defaults."""
+    """The user's thresholds and options, filled up with the defaults."""
     try:
         from tradinglib.system_config import SystemConfig
         stored = SystemConfig(username=username).get_value(CONFIG_KEY, None)
     except Exception:
         stored = None
-    out = dict(THRESHOLDS)
+    out = {**THRESHOLDS, **OPTIONS}
     if isinstance(stored, dict):
         for k, v in stored.items():
             if k in THRESHOLDS:
@@ -552,13 +559,16 @@ def settings(username: str) -> dict:
                     out[k] = float(v)
                 except (TypeError, ValueError):
                     pass
+            elif k in OPTIONS:
+                out[k] = bool(v)
     return out
 
 
 def save_settings(username: str, values: dict) -> None:
     from tradinglib.system_config import SystemConfig
     SystemConfig(username=username).set_value(
-        CONFIG_KEY, {k: float(v) for k, v in values.items() if k in THRESHOLDS})
+        CONFIG_KEY, {**{k: float(v) for k, v in values.items() if k in THRESHOLDS},
+                     **{k: bool(v) for k, v in values.items() if k in OPTIONS}})
 
 
 # ---------------------------------------------------------------------------
