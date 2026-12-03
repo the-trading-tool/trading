@@ -458,7 +458,7 @@ def _apply_quality(df, opt, direction, db_path, step):
             nkey, args = 'note_quality_elite', {'f': n_flagged}
         else:
             mask = (rank >= 100 - pct) & (flags == 0)
-            note = f"obere {pct:.0f} % nach Sektor-Rang, ohne Warnzeichen"
+            note = f"obere {pct:.0f} % nach sektorbereinigtem Rang, ohne Warnzeichen"
             nkey, args = 'note_quality_top', {'pct': int(pct)}
     else:
         if mode == 'exclude':
@@ -467,11 +467,11 @@ def _apply_quality(df, opt, direction, db_path, step):
             nkey, args = 'note_quality_exclude_short', {'n': int((tier == 1).sum())}
         elif mode == 'elite':
             mask = tier == 4
-            note = "nur Stufe 4 (Risiko)"
+            note = "nur Stufe 4 (Schwach)"
             nkey, args = 'note_quality_elite_short', {}
         else:
             mask = rank <= pct
-            note = f"untere {pct:.0f} % nach Sektor-Rang"
+            note = f"untere {pct:.0f} % nach sektorbereinigtem Rang"
             nkey, args = 'note_quality_bottom', {'pct': int(pct)}
     df = df[mask.fillna(False)]
     step('quality', 'Qualität', before, len(df), note, nkey, **args)
