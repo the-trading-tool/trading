@@ -27,8 +27,8 @@ def _series(total, vol=0.01, n=280, end=END, seed=0):
 
 def _prices(folder, ticker, s):
     con = sqlite3.connect(folder / f'yf_{ticker}.db')
-    con.execute('CREATE TABLE day_data (Date TEXT PRIMARY KEY, Close REAL)')
-    con.executemany('INSERT INTO day_data VALUES (?, ?)',
+    con.execute('CREATE TABLE day_data (Date TEXT PRIMARY KEY, Close REAL, Volume INTEGER)')
+    con.executemany('INSERT INTO day_data VALUES (?, ?, 1000)',
                     [(f'{d:%Y-%m-%d} 00:00:00', float(v)) for d, v in s.items()])
     con.commit()
     con.close()
@@ -169,6 +169,23 @@ def test_trail_does_not_cross_an_old_price_break():
     r = sc.price_figures(s)
     assert r['issue'] == '' and np.isfinite(r['ret_12m'])
     assert np.isnan(r['ret_12m_b3']) and np.isfinite(r['ret_6m_b3']) and np.isfinite(r['ret_12m_b1'])
+
+
+def test_traded_jump_is_kept_but_data_errors_are_not():
+    s = _series(0.1, n=345, seed=9)
+    k = len(s) - 80
+    vol = pd.Series(1000.0, index=s.index)
+    up = s.copy()
+    up.iloc[k:] *= 2.8                                    # like MRNA 2026-08-19
+    assert sc.price_figures(up, volume=vol)['issue'] == 'gap'          # nobody traded it
+    assert sc.price_figures(up)['issue'] == 'gap'                      # no volume known
+    vol.iloc[k] = 39000.0
+    r = sc.price_figures(up, volume=vol)
+    assert r['issue'] == '' and r['ret_6m'] > 100
+    bad = s.copy()                                        # wrong price with volume, undone next day
+    bad.iloc[k] *= 0.07
+    vol.iloc[k + 1] = 5e6
+    assert sc.price_figures(bad, volume=vol)['issue'] == 'gap'
 
 
 def test_trail_excess_uses_the_median_of_that_time(db):

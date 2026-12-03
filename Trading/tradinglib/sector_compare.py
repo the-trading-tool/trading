@@ -151,16 +151,18 @@ def _info(tickers: list[str], db_path: str) -> pd.DataFrame:
 # price figures
 # ---------------------------------------------------------------------------
 
-def _closes(ticker: str, db_path: str) -> pd.Series:
+def _closes(ticker: str, db_path: str) -> tuple[pd.Series, pd.Series]:
+    """(close, volume) of the last daily bars, aligned; empty series without data."""
     df = _read(f'yf_{ticker}.db', db_path,
-               'SELECT substr(Date, 1, 10) AS d, Close FROM day_data WHERE Close IS NOT NULL '
+               'SELECT substr(Date, 1, 10) AS d, Close, Volume FROM day_data WHERE Close IS NOT NULL '
                f'ORDER BY Date DESC LIMIT {_ROWS}')
     if df.empty:
-        return pd.Series(dtype=float)
-    s = pd.Series(pd.to_numeric(df['Close'], errors='coerce').to_numpy(dtype=float),
-                  index=pd.to_datetime(df['d'], format='%Y-%m-%d', errors='coerce'))
-    s = s[s.index.notna() & (s > 0)]
-    return s[~s.index.duplicated()].sort_index()
+        return pd.Series(dtype=float), pd.Series(dtype=float)
+    f = pd.DataFrame({c: pd.to_numeric(df[c], errors='coerce').to_numpy(dtype=float) for c in ('Close', 'Volume')},
+                     index=pd.to_datetime(df['d'], format='%Y-%m-%d', errors='coerce'))
+    f = f[f.index.notna() & (f['Close'] > 0)]
+    f = f[~f.index.duplicated()].sort_index()
+    return f['Close'], f['Volume']
 
 
 def _figures_at(idx, v, end: int, clean: int, suffix: str = '') -> dict:
@@ -178,11 +180,13 @@ def _figures_at(idx, v, end: int, clean: int, suffix: str = '') -> dict:
     return out
 
 
-def price_figures(close: pd.Series, fx: pd.Series | None = None) -> dict:
+def price_figures(close: pd.Series, fx: pd.Series | None = None,
+                  volume: pd.Series | None = None) -> dict:
     """Returns, volatility and drawdown of one close series (*fx* = system ccy per unit).
 
     ``_b1``/``_b3`` hold the same figures as of one and three months ago, calculated
-    from the prices up to that day only. numpy instead of pandas: this runs for every
+    from the prices up to that day only. With *volume* a jump that was really traded
+    (``data_quality.is_real_move``) is no price break. numpy instead of pandas: this runs for every
     member of the chosen indices.
     """
     from tradinglib import data_quality as dq
@@ -200,6 +204,9 @@ def price_figures(close: pd.Series, fx: pd.Series | None = None) -> dict:
     # left out, an older one only limits how far the trail may look back
     ratio = v[1:] / v[:-1]
     breaks = np.flatnonzero((ratio < dq._GAP_LO) | (ratio > dq._GAP_HI)) + 1
+    if breaks.size and volume is not None:
+        vol = volume.to_numpy(dtype=float)
+        breaks = np.array([k for k in breaks if not dq.is_real_move(v, vol, k)], dtype=int)
     if breaks.size and idx[breaks[-1]] >= idx[-1] - pd.DateOffset(months=12):
         return {**out, 'issue': 'gap'}
     clean = int(breaks[-1]) if breaks.size else 0
@@ -240,8 +247,8 @@ def load(index_names, extra=(), db_path: str = 'database', system_currency: str 
     tickers = list(info.index)
     with ThreadPoolExecutor(max_workers=workers) as ex:
         closes = list(ex.map(lambda tk: _closes(tk, db_path), tickers))
-    figs = pd.DataFrame([price_figures(s, rates.get(info.at[tk, 'currency']))
-                         for tk, s in zip(tickers, closes)], index=tickers)
+    figs = pd.DataFrame([price_figures(s, rates.get(info.at[tk, 'currency']), vol)
+                         for tk, (s, vol) in zip(tickers, closes)], index=tickers)
     df = info.join(figs)
     newest = df['last'].max()
     if pd.notna(newest):

@@ -4177,7 +4177,7 @@
   "sc.issue_no_prices": "no local daily prices",
   "sc.issue_short": "history too short",
   "sc.issue_stale": "last price outdated",
-  "sc.issue_gap": "price jump within the last 12 months (unadjusted split or real event)",
+  "sc.issue_gap": "price jump within the last 12 months without outstanding volume or quickly undone (probably a data error)",
   "sc.held_caption": "Where do your open stock positions stand in their sector or industry? Weakest rank first. If an industry has too few stocks, the sector is used.",
   "sc.held_none": "No open stock position with a usable sector found.",
   "sc.held_rest": "Without comparison (not a stock, no sector or no usable prices): {items}",

@@ -4177,7 +4177,7 @@
   "sc.issue_no_prices": "keine lokalen Tageskurse",
   "sc.issue_short": "zu kurze Historie",
   "sc.issue_stale": "letzter Kurs veraltet",
-  "sc.issue_gap": "Kurssprung in den letzten 12 Monaten (nicht bereinigter Split oder echtes Ereignis)",
+  "sc.issue_gap": "Kurssprung in den letzten 12 Monaten ohne auffälligen Umsatz oder mit schnellem Rücksprung (vermutlich Datenfehler)",
   "sc.held_caption": "Wo stehen deine offenen Aktienpositionen in ihrem Sektor oder ihrer Branche? Schwächster Rang zuerst. Hat eine Branche zu wenige Werte, wird mit dem Sektor verglichen.",
   "sc.held_none": "Keine offene Aktienposition mit einem auswertbaren Sektor gefunden.",
   "sc.held_rest": "Ohne Vergleich (kein Aktienwert, kein Sektor oder keine brauchbaren Kurse): {items}",
