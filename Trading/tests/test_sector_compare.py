@@ -235,6 +235,21 @@ def test_ev_ebitda_view(db):
     assert page.plottable(g.assign(sector=sc.FINANCIAL), 'ev').empty
 
 
+def test_debt_view(db):
+    con = sqlite3.connect(db / 'asset_info.db')
+    con.execute('CREATE TABLE quality_scores (ticker, quality_score, quality_flags, net_debt_ebitda)')
+    con.executemany('INSERT INTO quality_scores VALUES (?, 60, "", ?)',
+                    [(f'T{i}', v) for i, v in enumerate([0.0, 1, 2, 3, 4, 5, 6, 1e9, None, 9])])
+    con.commit()
+    con.close()
+    from tradinglib import sector_compare_page as page
+    g = sc.compare(_load(db), 'Technology')
+    assert g.at['T0', 'debt'] == 0 and g.loc[['T7', 'T8'], 'debt'].isna().all()   # 1e9: debt without EBITDA
+    fig = page.figure(g, 'debt', 'ret', {}, trail=['T1'])
+    assert len(fig.data) == 1 and len(fig.data[0].x) == 8 and fig.layout.yaxis.type == 'log'
+    assert 'debt' in page._rows(g, {}).columns
+
+
 def _app(tmp_path, body):
     script = tmp_path / 'app.py'
     script.write_text('from tradinglib import i18n\ni18n.load_language("de")\n' + body, encoding='utf-8')
@@ -256,6 +271,8 @@ def test_page_renders_switches_and_hands_over(db, monkeypatch):
     at.radio(key='sc_color_valuation').set_value('quality').run()
     at.radio(key='sc_mode').set_value('ev').run()
     assert not at.exception and at.radio(key='sc_color_ev').value == 'quality'
+    at.radio(key='sc_mode').set_value('debt').run()
+    assert not at.exception, at.exception
     at.radio(key='sc_mode').set_value('vol').run()
     assert at.radio(key='sc_color_vol').value == 'quality'
     assert at.radio(key='sc_color_vol').options == ['Bewertung', 'Qualität']
@@ -301,7 +318,7 @@ def test_texts_and_wiring():
     keys |= {f'sc.p_{p}' for p in sc.PERIODS} | {f'sc.issue_{i}' for i in sc.ISSUES}
     keys |= {f'sc.color_{c}' for c in ('vol', 'valuation', 'quality', 'ret')}
     keys |= {f'sc.axis_{a}' for a in ('vol', 'valuation', 'excess', 'ev_ebitda')}
-    keys |= {f'sc.mode_{v}' for v in ('vol', 'valuation', 'ev')}
+    keys |= {f'sc.mode_{v}' for v in ('vol', 'valuation', 'ev', 'debt')} | {'sc.axis_debt'}
     keys |= {'sc.sector', 'sc.industry', 'sc.overview_sector', 'sc.overview_industry'}
     keys |= {f'sc.trail_{m}' for m in ('off', 'pick', 'all')}
     keys |= {'nav.sector_compare', 'page.sector_compare', 'summary.sector', 'summary.preset'}

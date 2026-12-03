@@ -44,6 +44,7 @@ RISK_BARS = 126
 MIN_BARS = 64               # fewer daily closes than this: no volatility, left out
 STALE_DAYS = 7              # last close this far behind the newest one
 MIN_PEERS = 5
+NO_EBITDA = 1e6             # quality_scores marks 'debt without EBITDA' far above this
 COARSE_PEERS = 10           # below this the percentiles are coarse
 TRADING_DAYS = 252
 TRAIL = (1, 3)              # months back for the trail
@@ -133,12 +134,15 @@ def _info(tickers: list[str], db_path: str) -> pd.DataFrame:
         # "Infinity" is a stored text value here
         df[c] = pd.to_numeric(df[c], errors='coerce').replace([np.inf, -np.inf], np.nan)
     q = _chunked('asset_info.db', db_path,
-                 'SELECT ticker, quality_score, quality_flags FROM quality_scores WHERE ticker IN ({ph})',
+                 'SELECT ticker, quality_score, quality_flags, net_debt_ebitda FROM quality_scores WHERE ticker IN ({ph})',
                  list(df.index))
     if q.empty:
-        return df.assign(quality=np.nan, flags='')
+        return df.assign(quality=np.nan, flags='', debt=np.nan)
     q = q.drop_duplicates('ticker').set_index('ticker')
     df['quality'] = pd.to_numeric(q['quality_score'], errors='coerce').reindex(df.index)
+    # 0 = net cash; debt without positive EBITDA is stored as a huge number: no ratio
+    debt = pd.to_numeric(q['net_debt_ebitda'], errors='coerce')
+    df['debt'] = debt.where(debt < NO_EBITDA).reindex(df.index)
     df['flags'] = q['quality_flags'].reindex(df.index).fillna('').astype(str)
     return df
 

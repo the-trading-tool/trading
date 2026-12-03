@@ -35,14 +35,14 @@ _FLAG_ICON = '⚠'
 
 # view: (horizontal column, vertical column, colour besides quality)
 VIEWS = {'vol': ('vol', 'excess', 'valuation'), 'valuation': ('valuation', 'excess', 'vol'),
-         'ev': ('vol', 'ev_ebitda', 'ret')}
+         'ev': ('vol', 'ev_ebitda', 'ret'), 'debt': ('debt', 'ev_ebitda', 'ret')}
 
 
 def plottable(g: pd.DataFrame, view: str) -> pd.DataFrame:
     """Rows with usable values on both axes. A negative EV/EBITDA says nothing, and for
     financials the multiple is meaningless (their debt is raw material)."""
     x, y, _ = VIEWS[view]
-    if view == 'ev':
+    if y == 'ev_ebitda':
         g = g[(g['ev_ebitda'] > 0) & (g['sector'] != sc.FINANCIAL)]
     return g.dropna(subset=[x, y])
 
@@ -151,7 +151,7 @@ def figure(g: pd.DataFrame, view: str, color: str, held: dict, every: bool = Fal
         f'({num(r["excess"], "{:+.1f}")} {t("sc.pp")})<br>{t("sc.col_vol")}: {num(r["vol"])} % · '
         f'{t("sc.col_dd")}: {num(r["dd"])} %<br>{t("sc.col_val")}: {num(r["valuation"])} · '
         f'{t("sc.col_pe")}: {num(r["fwd_pe"], "{:.1f}")} · '
-        f'EV/EBITDA: {num(r["ev_ebitda"], "{:.1f}")} · {t("sc.col_quality")}: {num(r["quality"])}'
+        f'EV/EBITDA: {num(r["ev_ebitda"], "{:.1f}")} · {t("sc.col_debt")}: {num(r["debt"], "{:.1f}")} · {t("sc.col_quality")}: {num(r["quality"])}'
         + (f'<br>{_FLAG_ICON} {r["flags"]}' if r['flags'] else '')
         for tk, r in g.iterrows()]
     fig = go.Figure(trail_traces(g, trail) if view == 'vol' else [])
@@ -165,12 +165,13 @@ def figure(g: pd.DataFrame, view: str, color: str, held: dict, every: bool = Fal
             line=dict(width=np.where(is_held, 3.0, 1.0), color=np.where(is_held, _HELD, _MUTED)),
             colorbar=dict(title=t(f'sc.color_{color}'), tickvals=[0, 50, 100], thickness=14, len=0.7,
                           ticktext=[t(ends[0]), t('sc.middle'), t(ends[1])]))))
-    fig.add_hline(y=g.loc[g['member'], y].median() if view == 'ev' else 0,
+    fig.add_hline(y=g.loc[g['member'], y].median() if y == 'ev_ebitda' else 0,
                   line=dict(color=_MUTED, dash='dash', width=1))
-    mid = g.loc[g['member'], x].median() if x == 'vol' else 50.0
+    mid = 50.0 if x == 'valuation' else g.loc[g['member'], x].median()
     fig.add_vline(x=mid, line=dict(color=_MUTED, dash='dash', width=1))
-    left, right = ('sc.calm', 'sc.lively') if x == 'vol' else ('sc.cheap', 'sc.expensive')
-    up, down = ('sc.expensive', 'sc.cheap') if view == 'ev' else ('sc.strong', 'sc.weak')
+    left, right = {'vol': ('sc.calm', 'sc.lively'), 'valuation': ('sc.cheap', 'sc.expensive'),
+                   'debt': ('sc.debt_low', 'sc.debt_high')}[x]
+    up, down = ('sc.expensive', 'sc.cheap') if y == 'ev_ebitda' else ('sc.strong', 'sc.weak')
     for px, py, side, top in ((0.01, 1.0, left, up), (0.99, 1.0, right, up),
                               (0.01, 0.0, left, down), (0.99, 0.0, right, down)):
         fig.add_annotation(xref='paper', yref='paper', x=px, y=py, showarrow=False,
@@ -179,7 +180,7 @@ def figure(g: pd.DataFrame, view: str, color: str, held: dict, every: bool = Fal
                            text=f'<b>{t(top)} · {t(side)}</b>', font=dict(size=13, color=_MUTED))
     fig.update_layout(height=640, margin=dict(l=10, r=10, t=20, b=10), showlegend=False,
                       xaxis_title=t(f'sc.axis_{x}'), yaxis_title=t(f'sc.axis_{y}'))
-    if view == 'ev':
+    if y == 'ev_ebitda':
         # multiples are ratios: 5 to 10 is the same step as 10 to 20, and outliers fit in
         ticks = [1, 2, 3, 5, 7, 10, 15, 20, 30, 50, 100, 200, 500, 1000]
         fig.update_yaxes(type='log', tickvals=ticks, ticktext=[str(v) for v in ticks])
@@ -220,7 +221,7 @@ def _rows(g: pd.DataFrame, held: dict) -> pd.DataFrame:
         'group': g['group'].to_numpy() if 'group' in g else '',
         'sector': g['sector'].to_numpy(), 'industry': g['industry'].fillna('').to_numpy(),
         **{c: g[c].astype(float).to_numpy() for c in
-           ('ret', 'excess', 'p_ret', 'vol', 'p_vol', 'dd', 'valuation', 'fwd_pe', 'ev_ebitda', 'pb', 'quality')},
+           ('ret', 'excess', 'p_ret', 'vol', 'p_vol', 'dd', 'valuation', 'fwd_pe', 'ev_ebitda', 'pb', 'debt', 'quality')},
         'flags': g['flags'].fillna('').to_numpy()})
 
 
@@ -244,6 +245,7 @@ def _table(df: pd.DataFrame, key: str, drop: tuple, **kw):
         'valuation': st.column_config.ProgressColumn(t('sc.col_val'), help=t('sc.col_val_help'), **bar),
         'fwd_pe': num(t('sc.col_pe'), format='%.1f'), 'ev_ebitda': num('EV/EBITDA', format='%.1f'),
         'pb': num(t('sc.col_pb'), format='%.1f'),
+        'debt': num(t('sc.col_debt'), format='%.1f', help=t('sc.col_debt_help')),
         'quality': num(t('sc.col_quality'), format='%.0f'),
         'flags': st.column_config.TextColumn(t('sc.col_flags')),
     }
@@ -352,12 +354,12 @@ def render(username: str = 'admin', db_path: str = 'database', currency: str = '
                  'pick': tuple(set(marked_rows) | set(g.index[g.index.isin(list(held))]))}[mode]
         missing = len(g) - len(plottable(g, view))
         if missing == len(g):
-            st.info(t('sc.no_ev' if view == 'ev' else 'sc.no_val'))
+            st.info(t('sc.no_ev' if VIEWS[view][1] == 'ev_ebitda' else 'sc.no_val'))
         else:
             st.plotly_chart(figure(g, view, color, held, every, trail, marked_rows),
                             use_container_width=True, theme='streamlit', key='sc_fig')
-            st.caption(t('sc.chart_caption')
-                       + (' ' + t('sc.no_x_ev' if view == 'ev' else 'sc.no_x', n=missing) if missing else ''))
+            st.caption(t('sc.chart_caption') + (' ' + t('sc.net_cash') if view == 'debt' else '')
+                       + (' ' + t({'ev': 'sc.no_x_ev', 'debt': 'sc.no_x_debt'}.get(view, 'sc.no_x'), n=missing) if missing else ''))
         _table(_rows(g, held), table_key, ('sector', 'group'),
                on_select='rerun', selection_mode='multi-row')
         _charts_button(marked_rows or list(g.index[:MAX_CHARTS]), name)
