@@ -1,7 +1,7 @@
 """Repair simulation rows on a stale price scale (unadjusted splits).
 
     python sim_repair.py /scan [/tickers:A,B] [/db:asset_simulation_2025.db]
-    python sim_repair.py /provider [/tickers:A,B]
+    python sim_repair.py /provider [/tickers:A,B] [/compute [/workers:4]] [/on:YYYY-MM-DD]
     python sim_repair.py /compute [/workers:2] [/plan:plan_provider.csv]
     python sim_repair.py /merge [/dry] [/force]
     python sim_repair.py /auto [/workers:2]
@@ -10,6 +10,8 @@
 /provider read only; compares all closes since 2020 with the provider and writes
           <db dir>/sim_repair/plan_provider.csv (small factors such as dividend-adjusted
           stretches, which /scan does not see). Run it again after the merge: no finding left
+          With /compute the found tickers are recomputed right away. /on: runs only on
+          that day -- the scheduler knows weekdays, not dates, so a one-off job uses it
 /compute  recomputes the plan into <db dir>/sim_repair/stage_*.db (any time)
 /merge    writes the staged rows into the production DBs -- only when no
           asset_perf2 is running or due within 30 minutes (/force overrides,
@@ -19,6 +21,7 @@
 
 See tradinglib/sim_repair.py.
 """
+import datetime as dt
 import logging
 import os
 import sys
@@ -110,10 +113,16 @@ def do_merge(args):
 def main(argv=None):
     args = _args(argv or sys.argv)
     logging_config.configure_logging(to_console=True, level='INFO', logfile=None)
+    if args.get('on') and str(args['on']) != dt.date.today().isoformat():
+        logger.info('sim_repair: only on %s -- nothing to do today', args['on'])
+        return
     if args.get('scan'):
         do_scan(args)
     elif args.get('provider'):
-        do_provider(args)
+        plan = do_provider(args)
+        if args.get('compute') and not plan.empty:
+            done = sr.staged()                  # resumable, like /compute /plan:
+            do_compute(args, plan[~plan['ticker'].isin(set(done['ticker']))])
     elif args.get('compute'):
         do_compute(args)
     elif args.get('merge'):

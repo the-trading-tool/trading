@@ -251,3 +251,20 @@ def test_refresh_retries_an_empty_answer(tmp_path, monkeypatch):
     answers = [None, frame, frame]
     monkeypatch.setattr(tt.StockDataSaver, 'fetch_data_dl', lambda self, *a, **k: answers.pop(0))
     assert sr.refresh_price_copy('R', p)['day_data'] == 2
+
+
+def test_cli_on_date_and_provider_then_compute(monkeypatch):
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('sim_repair_cli', os.path.join(
+        os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'sim_repair.py'))
+    cli = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cli)
+    calls = []
+    plan = pd.DataFrame({'ticker': ['A', 'B']})
+    monkeypatch.setattr(cli, 'do_provider', lambda a: calls.append('provider') or plan)
+    monkeypatch.setattr(cli, 'do_compute', lambda a, p=None: calls.append(('compute', list(p['ticker']))))
+    monkeypatch.setattr(cli.sr, 'staged', lambda: pd.DataFrame({'ticker': ['B']}))
+    cli.main(['x', '/provider', '/compute', '/on:1999-01-01'])
+    assert calls == []
+    cli.main(['x', '/provider', '/compute', f'/on:{dt.date.today().isoformat()}'])
+    assert calls == ['provider', ('compute', ['A'])]
