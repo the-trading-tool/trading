@@ -5,7 +5,7 @@ measurement (sector leaders with a fixed holding period) found no edge.
 
 How the figures are built:
 
-* **Peer group** = stocks of the same sector inside the chosen indices. Held
+* **Peer group** = stocks of the same sector (or industry) inside the chosen indices. Held
   positions outside those indices can be added (``extra``): they are shown and
   ranked, but do not move the medians.
 * **Return** over 1/3/6/12 calendar months, minus the sector median. **Risk** =
@@ -18,6 +18,9 @@ How the figures are built:
   expected loss ranks as most expensive. Price/book and EV/EBITDA are ignored when
   the stock trades in another currency than it reports in (Yahoo mixes the two: TSM
   shows a P/B of 68).
+* **Trail** = return against the median of that time and volatility as of one and three
+  months ago, from prices up to that day. The peer group is today's membership.
+  There is no valuation trail: the stored figures start in 08/2026.
 * Stocks with stale prices, a price break (split artefact) or too little history are
   left out and counted by reason instead of distorting the medians.
 
@@ -41,8 +44,10 @@ RISK_BARS = 126
 MIN_BARS = 64               # fewer daily closes than this: no volatility, left out
 STALE_DAYS = 7              # last close this far behind the newest one
 MIN_PEERS = 5
+COARSE_PEERS = 10           # below this the percentiles are coarse
 TRADING_DAYS = 252
-_ROWS = 290                 # a good year of daily bars
+TRAIL = (1, 3)              # months back for the trail
+_ROWS = 345                 # daily bars: 12 months of return as of 3 months ago
 FINANCIAL = 'Financial Services'
 VALUATION = ('fwd_pe', 'ev_ebitda', 'pb')
 ISSUES = ('no_prices', 'short', 'stale', 'gap')
@@ -154,37 +159,58 @@ def _closes(ticker: str, db_path: str) -> pd.Series:
     return s[~s.index.duplicated()].sort_index()
 
 
+def _figures_at(idx, v, end: int, clean: int, suffix: str = '') -> dict:
+    """Returns and volatility as of bar *end*; nothing reaches back before bar *clean*."""
+    out = {}
+    for p, months in PERIODS.items():
+        k = idx.searchsorted(idx[end] - pd.DateOffset(months=months), 'right') - 1
+        out[f'ret_{p}{suffix}'] = float(v[end] / v[k] - 1) * 100 if k >= clean else np.nan
+    tail = v[max(clean, end - RISK_BARS):end + 1]
+    ok = len(tail) >= MIN_BARS
+    out[f'vol{suffix}'] = (float(np.std(tail[1:] / tail[:-1] - 1, ddof=1) * np.sqrt(TRADING_DAYS)) * 100
+                           if ok else np.nan)
+    if not suffix:
+        out['dd'] = float((tail / np.maximum.accumulate(tail) - 1).min()) * 100 if ok else np.nan
+    return out
+
+
 def price_figures(close: pd.Series, fx: pd.Series | None = None) -> dict:
     """Returns, volatility and drawdown of one close series (*fx* = system ccy per unit).
 
-    numpy instead of pandas: this runs for every member of the chosen indices.
+    ``_b1``/``_b3`` hold the same figures as of one and three months ago, calculated
+    from the prices up to that day only. numpy instead of pandas: this runs for every
+    member of the chosen indices.
     """
     from tradinglib import data_quality as dq
-    out = {f'ret_{p}': np.nan for p in PERIODS}
-    out.update(vol=np.nan, dd=np.nan, last=pd.NaT, issue='')
+    suffixes = [''] + [f'_b{m}' for m in TRAIL]
+    out = {f'ret_{p}{x}': np.nan for p in PERIODS for x in suffixes}
+    out.update({f'vol{x}': np.nan for x in suffixes})
+    out.update(dd=np.nan, last=pd.NaT, issue='')
     if close.empty:
         return {**out, 'issue': 'no_prices'}
     idx, v = close.index, close.to_numpy(dtype=float)
     out['last'] = idx[-1]
     if len(v) < MIN_BARS:
         return {**out, 'issue': 'short'}
-    # breaks within the year the figures look at, judged on the listing currency
-    ratio = (v[1:] / v[:-1])[idx[1:] >= idx[-1] - pd.DateOffset(months=12)]
-    if ((ratio < dq._GAP_LO) | (ratio > dq._GAP_HI)).any():
+    # price breaks, judged on the listing currency: within the last year the stock is
+    # left out, an older one only limits how far the trail may look back
+    ratio = v[1:] / v[:-1]
+    breaks = np.flatnonzero((ratio < dq._GAP_LO) | (ratio > dq._GAP_HI)) + 1
+    if breaks.size and idx[breaks[-1]] >= idx[-1] - pd.DateOffset(months=12):
         return {**out, 'issue': 'gap'}
+    clean = int(breaks[-1]) if breaks.size else 0
     if fx is not None and len(fx):
         at = fx.index.searchsorted(idx, 'right') - 1
         ok = at >= 0
         idx, v = idx[ok], v[ok] * fx.to_numpy(dtype=float)[at[ok]]
+        clean = max(clean - int((~ok).sum()), 0)
         if len(v) < MIN_BARS:
             return {**out, 'issue': 'short'}
-    for p, months in PERIODS.items():
-        k = idx.searchsorted(idx[-1] - pd.DateOffset(months=months), 'right') - 1
-        if k >= 0:
-            out[f'ret_{p}'] = float(v[-1] / v[k] - 1) * 100
-    tail = v[-(RISK_BARS + 1):]
-    out['vol'] = float(np.std(tail[1:] / tail[:-1] - 1, ddof=1) * np.sqrt(TRADING_DAYS)) * 100
-    out['dd'] = float((tail / np.maximum.accumulate(tail) - 1).min()) * 100
+    out.update(_figures_at(idx, v, len(v) - 1, clean))
+    for m in TRAIL:
+        end = idx.searchsorted(idx[-1] - pd.DateOffset(months=m), 'right') - 1
+        if end >= 0:
+            out.update(_figures_at(idx, v, end, clean, f'_b{m}'))
     return out
 
 
@@ -258,16 +284,17 @@ def valuation(group: pd.DataFrame, sector: str = '') -> pd.Series:
     return r.mean(axis=1).where(r.notna().sum(axis=1) >= 2)
 
 
-def compare(frame: pd.DataFrame, sector: str, period: str = '6m') -> pd.DataFrame:
-    """The stocks of one sector with excess return and their place among the peers.
+def compare(frame: pd.DataFrame, name: str, period: str = '6m', by: str = 'sector') -> pd.DataFrame:
+    """The stocks of one group (*by* sector or industry) and their place among the peers.
 
     Columns added: ``ret``, ``excess`` (pp against the sector median), ``valuation``
-    and the percentiles ``p_ret`` (100 = strongest), ``p_vol`` (100 = liveliest).
+    and the percentiles ``p_ret`` (100 = strongest), ``p_vol`` (100 = liveliest),
+    ``excess_b1``/``excess_b3`` = excess return as of 1/3 months ago.
     ``attrs``: median_ret, median_vol, n_peers.
     """
     if frame.empty:
         return pd.DataFrame()
-    g = frame[(frame['sector'] == sector) & (frame['issue'] == '')].copy()
+    g = frame[(frame[by] == name) & (frame['issue'] == '')].copy()
     g['ret'] = g[f'ret_{period}']
     g = g.dropna(subset=['ret', 'vol'])
     peers = g[g['member']]
@@ -275,7 +302,11 @@ def compare(frame: pd.DataFrame, sector: str, period: str = '6m') -> pd.DataFram
         return pd.DataFrame()
     med = float(peers['ret'].median())
     g['excess'] = g['ret'] - med
-    g['valuation'] = valuation(g, sector)
+    for m in TRAIL:
+        then = g[f'ret_{period}_b{m}'].where(g[f'vol_b{m}'].notna())
+        ref = then[g['member']].dropna()
+        g[f'excess_b{m}'] = then - ref.median() if len(ref) >= MIN_PEERS else np.nan
+    g['valuation'] = valuation(g, g['sector'].iloc[0])
     g['p_ret'] = percentile(g['ret'], peers['ret'])
     g['p_vol'] = percentile(g['vol'], peers['vol'])
     g = g.sort_values('excess', ascending=False)
@@ -283,29 +314,37 @@ def compare(frame: pd.DataFrame, sector: str, period: str = '6m') -> pd.DataFram
     return g
 
 
-def overview(frame: pd.DataFrame, period: str = '6m', held=()) -> pd.DataFrame:
-    """One row per sector: medians over the index members, number of held stocks."""
+def overview(frame: pd.DataFrame, period: str = '6m', held=(), by: str = 'sector') -> pd.DataFrame:
+    """One row per sector or industry (``name``): medians over the index members."""
     rows = []
-    for sector in sorted(frame['sector'].unique()) if not frame.empty else []:
-        g = compare(frame, sector, period)
+    for name in sorted(x for x in frame[by].dropna().unique() if x) if not frame.empty else []:
+        g = compare(frame, name, period, by)
         if g.empty:
             continue
         p = g[g['member']]
         pe = p['fwd_pe'].where(p['fwd_pe'] > 0)
-        rows.append({'sector': sector, 'n': len(p), 'ret': g.attrs['median_ret'],
-                     'up': float((p['ret'] > 0).mean() * 100), 'vol': g.attrs['median_vol'],
+        rows.append({'name': name, 'sector': g['sector'].iloc[0], 'n': len(p),
+                     'ret': g.attrs['median_ret'], 'up': float((p['ret'] > 0).mean() * 100),
+                     'vol': g.attrs['median_vol'],
                      'fwd_pe': float(pe.median()) if pe.notna().sum() >= MIN_PEERS else np.nan,
                      'quality': float(p['quality'].median()), 'held': int(g.index.isin(list(held)).sum())})
     df = pd.DataFrame(rows)
     return df.sort_values('ret', ascending=False).reset_index(drop=True) if not df.empty else df
 
 
-def held_table(frame: pd.DataFrame, held, period: str = '6m') -> pd.DataFrame:
-    """The held stocks of all sectors with their place among the sector peers."""
-    parts = []
-    sectors = frame.loc[frame.index.isin(list(held)), 'sector'].unique() if not frame.empty else []
-    for sector in sectors:
-        g = compare(frame, sector, period)
-        if not g.empty:
-            parts.append(g[g.index.isin(list(held))])
+def held_table(frame: pd.DataFrame, held, period: str = '6m', by: str = 'sector') -> pd.DataFrame:
+    """The held stocks with their place among the peers; ``group`` names the comparison.
+
+    By industry a stock whose industry has too few peers falls back to its sector.
+    """
+    if frame.empty:
+        return pd.DataFrame()
+    left, parts = frame[frame.index.isin(list(held))], []
+    for level in ([by] if by == 'sector' else [by, 'sector']):
+        for name in [x for x in left[level].dropna().unique() if x]:
+            g = compare(frame, name, period, level)
+            if not g.empty:
+                parts.append(g[g.index.isin(left.index)].assign(group=name))
+        if parts:
+            left = left[~left.index.isin(pd.concat(parts).index)]
     return pd.concat(parts).sort_values('p_ret') if parts else pd.DataFrame()

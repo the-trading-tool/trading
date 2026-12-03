@@ -146,10 +146,49 @@ def test_small_groups_give_nothing():
 
 def test_overview_and_held_table(db):
     f = _load(db, ['OUT'])
-    ov = sc.overview(f, '12m', ['T1', 'OUT', 'U2']).set_index('sector')
+    ov = sc.overview(f, '12m', ['T1', 'OUT', 'U2']).set_index('name')
     assert ov.loc['Technology', ['n', 'held']].tolist() == [10, 2] and ov.at['Utilities', 'held'] == 1
     h = sc.held_table(f, ['T1', 'OUT', 'U2', 'FUND'], '12m')
     assert set(h.index) == {'T1', 'OUT', 'U2'} and h['p_ret'].is_monotonic_increasing
+
+
+def test_trail_is_causal():
+    """The figures of 1/3 months ago equal a run on the series cut off at that day."""
+    s = _series(0.4, 0.015, n=345, seed=7)
+    full = sc.price_figures(s)
+    for m in sc.TRAIL:
+        then = sc.price_figures(s[s.index <= s.index[-1] - pd.DateOffset(months=m)])
+        for c in [f'ret_{p}' for p in sc.PERIODS] + ['vol']:
+            assert full[f'{c}_b{m}'] == pytest.approx(then[c]), (c, m)
+
+
+def test_trail_does_not_cross_an_old_price_break():
+    s = _series(0.1, n=345, seed=8)
+    k = s.index.searchsorted(s.index[-1] - pd.DateOffset(months=14))
+    s.iloc[:k] *= 4                                       # split 14 months ago
+    r = sc.price_figures(s)
+    assert r['issue'] == '' and np.isfinite(r['ret_12m'])
+    assert np.isnan(r['ret_12m_b3']) and np.isfinite(r['ret_6m_b3']) and np.isfinite(r['ret_12m_b1'])
+
+
+def test_trail_excess_uses_the_median_of_that_time(db):
+    f = _load(db, ['OUT'])
+    g = sc.compare(f, 'Technology', '3m')
+    peers = g[g['member']]
+    for m in sc.TRAIL:
+        assert peers[f'excess_b{m}'].median() == pytest.approx(0, abs=1e-9)
+        assert g.at['T1', f'excess_b{m}'] == pytest.approx(
+            g.at['T1', f'ret_3m_b{m}'] - peers[f'ret_3m_b{m}'].median())
+
+
+def test_industry_comparison_and_fallback(db):
+    f = _load(db, ['OUT'])
+    f.loc[['T0', 'T1', 'T2'], 'industry'] = 'Chips'       # too few peers
+    ov = sc.overview(f, '6m', ['T0'], 'industry')
+    assert set(ov['name']) == {'Software', 'Power'}
+    assert ov.set_index('name').loc['Software', ['n', 'sector']].tolist() == [7, 'Technology']
+    h = sc.held_table(f, ['T0', 'T5', 'U1'], '6m', 'industry')
+    assert h['group'].to_dict() == {'T0': 'Technology', 'T5': 'Software', 'U1': 'Power'}
 
 
 def test_load_never_writes(db):
@@ -168,9 +207,32 @@ def test_figure_labels_and_rings(db):
     assert fig.data[0].y[i] == pytest.approx(g.at['T1', 'excess']) and len(fig.data[0].x) == 11
     assert list(m.size) == sorted(m.size, reverse=True)             # small circles drawn last
     assert len(page.figure(g, 'valuation', 'quality', {}).data[0].x) == 10      # OUT has no rank
+    # trail: below the circles, ends in the circle, not on the valuation axis
+    f2 = page.figure(g, 'vol', 'valuation', {}, trail=['T1'], marked=['T1'])
+    assert [d.mode for d in f2.data] == ['lines', 'markers+text', 'markers+text']
+    assert list(f2.data[1].text) == ['3M', '1M']
+    assert page.figure(g, 'vol', 'valuation', {}, trail=tuple(g.index)).data[1].mode == 'markers'
+    assert list(f2.data[0].x[:3]) == pytest.approx([g.at['T1', c] for c in ('vol_b3', 'vol_b1', 'vol')])
+    assert list(f2.data[0].y[:3]) == pytest.approx([g.at['T1', c] for c in ('excess_b3', 'excess_b1', 'excess')])
+    assert len(page.figure(g, 'valuation', 'vol', {}, trail=['T1']).data) == 1
     big = pd.concat([g] * 6)
     big.index = [f'X{k}' for k in range(len(big))]
     assert len(page.labelled(big, ['X30'])) < 25 and 'X30' in page.labelled(big, ['X30'])
+
+
+def test_ev_ebitda_view(db):
+    from tradinglib import sector_compare_page as page
+    g = sc.compare(_load(db, ['OUT']), 'Technology')
+    g.loc['T2', 'ev_ebitda'] = -4.0                                  # negative EBITDA: no statement
+    shown = page.plottable(g, 'ev')
+    assert 'T2' not in shown.index and 'OUT' not in shown.index and len(shown) == 9
+    fig = page.figure(g, 'ev', 'ret', {}, trail=['T1'])
+    assert len(fig.data) == 1 and fig.layout.yaxis.type == 'log'     # no trail without history
+    assert sorted(fig.data[0].y) == sorted(shown['ev_ebitda'])
+    assert fig.layout.shapes[0].y0 == shown.loc[shown['member'], 'ev_ebitda'].median()
+    i = list(fig.data[0].text).index(shown['p_ret'].idxmax())
+    assert fig.data[0].marker.color[i] == min(fig.data[0].marker.color)   # strongest = blue end
+    assert page.plottable(g.assign(sector=sc.FINANCIAL), 'ev').empty
 
 
 def _app(tmp_path, body):
@@ -188,17 +250,27 @@ def test_page_renders_switches_and_hands_over(db, monkeypatch):
     assert not at.exception, at.exception
     assert at.selectbox(key='sc_sector').options == ['Technology', 'Utilities']
     at.selectbox(key='sc_sector').select('Utilities').run()
-    at.radio(key='sc_x').set_value('valuation').run()
+    at.radio(key='sc_mode').set_value('valuation').run()
     # the labels of a keyed widget must not change: each axis has its own colour widget
     assert at.radio(key='sc_color_valuation').value == 'vol'
     at.radio(key='sc_color_valuation').set_value('quality').run()
-    at.radio(key='sc_x').set_value('vol').run()
+    at.radio(key='sc_mode').set_value('ev').run()
+    assert not at.exception and at.radio(key='sc_color_ev').value == 'quality'
+    at.radio(key='sc_mode').set_value('vol').run()
     assert at.radio(key='sc_color_vol').value == 'quality'
     assert at.radio(key='sc_color_vol').options == ['Bewertung', 'Qualität']
     at.radio(key='sc_period').set_value('1m').run()
     assert not at.exception, at.exception
     assert at.selectbox(key='sc_sector').value == 'Utilities'
     assert any('FUND' in c.value for c in at.caption)
+    for mode in ('all', 'off', 'pick'):
+        at.radio(key='sc_trail').set_value(mode).run()
+        assert not at.exception, (mode, at.exception)
+    at.radio(key='sc_by').set_value('industry').run()
+    assert not at.exception, at.exception
+    assert at.selectbox(key='sc_industry').options == ['Power', 'Software']
+    at.radio(key='sc_by').set_value('sector').run()
+    at.selectbox(key='sc_sector').select('Utilities').run()
     at.button(key='sc_charts').click().run()
     assert at.session_state['_summary_preset']['label'] == 'Utilities'
     assert len(at.session_state['_summary_preset']['tickers']) == 6
@@ -227,7 +299,11 @@ def test_texts_and_wiring():
     keys = set(re.findall(r"""['"](sc\.[a-z0-9_]+)['"]""", page))
     keys -= {k for k in keys if k.endswith('_')}
     keys |= {f'sc.p_{p}' for p in sc.PERIODS} | {f'sc.issue_{i}' for i in sc.ISSUES}
-    keys |= {f'sc.color_{c}' for c in ('vol', 'valuation', 'quality')} | {'sc.axis_vol', 'sc.axis_valuation'}
+    keys |= {f'sc.color_{c}' for c in ('vol', 'valuation', 'quality', 'ret')}
+    keys |= {f'sc.axis_{a}' for a in ('vol', 'valuation', 'excess', 'ev_ebitda')}
+    keys |= {f'sc.mode_{v}' for v in ('vol', 'valuation', 'ev')}
+    keys |= {'sc.sector', 'sc.industry', 'sc.overview_sector', 'sc.overview_industry'}
+    keys |= {f'sc.trail_{m}' for m in ('off', 'pick', 'all')}
     keys |= {'nav.sector_compare', 'page.sector_compare', 'summary.sector', 'summary.preset'}
     for lang in ('de', 'en'):
         d = json.loads((ROOT / 'locales' / f'{lang}.json').read_text(encoding='utf-8'))
