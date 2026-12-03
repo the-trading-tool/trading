@@ -1907,6 +1907,7 @@
   "gr.uni_bond": "Bonds",
   "ma.header": "Market Situation · {ticker}",
   "ma.subtitle": "Condensed read from Fear & Greed, Global Rotation, Correlation and Sector Rotation.",
+  "ma.tone_legend": "Colours: 🟢 supportive · ⚪ neutral · 🟠 caution · 🔴 weak. Correlation and early warning do not enter the overall verdict.",
   "ma.computing": "Assessing market situation …",
   "ma.na": "–",
   "ma.verdict_risk_on": "Risk-on",

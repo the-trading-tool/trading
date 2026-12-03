@@ -119,7 +119,8 @@ def _block_stress(ticker: str) -> dict | None:
         return {"index": ticker, "score": float(s["score"]),
                 "level": s.get("level", ""), "n": s.get("n"),
                 "divergence": bool(s.get("divergence")),
-                "bull": s.get("bull"), "bear": s.get("bear")}
+                "bull": s.get("bull"), "bear": s.get("bear"),
+                "recovery_level": s.get("recovery_level", "none")}
     except Exception as exc:
         logger.warning("market_assessment: stress block failed: %s", exc)
         return None
@@ -475,6 +476,53 @@ def _fg_color(score: float) -> str:
     return "#2E7D32"
 
 
+# ── Tile colours ──────────────────────────────────────────────────────────────
+# Same reading as _verdict (Fear & Greed limits, quadrant, sector character);
+# correlation and early warning do not enter the verdict, they only qualify it.
+# Translucent fills work on the light and the dark theme.
+_TONE_RGB = {"good": "46,125,50", "neutral": "158,158,158",
+             "warn": "239,108,0", "bad": "198,40,40"}
+_QUAD_TONE = {"Leading": "good", "Improving": "good", "Weakening": "warn", "Lagging": "bad"}
+_CORR_TONE = {"hedge": "good", "neutral": "neutral", "coupled": "warn"}
+_STRESS_TONE = {"calm": "good", "elevated": "warn", "warning": "bad"}
+
+
+def tile_tones(data: dict) -> dict:
+    """{tile: tone} for the five tiles; tiles without data are left out."""
+    out = {}
+    fg_b, rot_b = data.get("fg"), data.get("rotation")
+    if fg_b:
+        s = fg_b["score"]
+        out["fg"] = "bad" if s < 25 else "warn" if s < 45 else "neutral" if s <= 55 else "good"
+    if rot_b and rot_b.get("home"):
+        out["rot"] = _QUAD_TONE.get(rot_b["home"]["quadrant"], "neutral")
+    if data.get("correlation"):
+        out["corr"] = _CORR_TONE.get(data["correlation"]["regime"], "neutral")
+    if data.get("sector"):
+        lead = data["sector"]["leader"][0]
+        out["sec"] = "good" if lead in _CYCLICAL else "warn" if lead in _DEFENSIVE else "neutral"
+    st_b = data.get("stress")
+    if st_b:
+        # Same traffic light as the banner on the Regime Flow page. A divergence is
+        # already part of the score (weight 0.20) and gets no extra colour. A low
+        # score in a washed-out market (bull <= bear, no recovery) is not green.
+        tone = _STRESS_TONE.get(st_b.get("level"), "neutral")
+        if (tone == "good" and st_b.get("recovery_level") not in ("turning", "building")
+                and not (st_b.get("bull") or 0.0) > (st_b.get("bear") or 0.0)):
+            tone = "neutral"
+        out["flow"] = tone
+    return out
+
+
+def _tone_css(tones: dict) -> str:
+    return "<style>" + "".join(
+        f".st-key-ma_tile_{tile} div[data-testid='stMetric']{{"
+        f"background:rgba({_TONE_RGB[tone]},0.16);"
+        f"border-color:rgba({_TONE_RGB[tone]},0.45);"
+        f"border-left:4px solid rgb({_TONE_RGB[tone]});}}"
+        for tile, tone in tones.items()) + "</style>"
+
+
 # ── Links from the KPI tiles to their source pages ────────────────────────────
 # Navigation goes through st.session_state['_nav_params'] like the sidebar
 # (same tab, no reload). Where the target page has a keyed selector, it is
@@ -569,7 +617,15 @@ def render(region=st, username: str = "admin", db_path: str = "database") -> Non
         else:
             region.caption(t("ma.data_asof", date=fresh["date"]))
 
+    tones = tile_tones(data)
+    if tones:
+        region.html(_tone_css(tones))
+        region.caption(t("ma.tone_legend"))
     c1, c2, c3, c4, c5 = region.columns(5)
+    # keyed containers so that the colour reaches exactly one tile each
+    m_fg, m_rot, m_corr, m_sec, m_flow = (
+        c.container(key=f"ma_tile_{k}")
+        for c, k in zip((c1, c2, c3, c4, c5), ("fg", "rot", "corr", "sec", "flow")))
 
     # 1. Fear & Greed (+ Richtung ueber ~30 Tage)
     fg_b = data.get("fg")
@@ -577,11 +633,11 @@ def render(region=st, username: str = "admin", db_path: str = "database") -> Non
         band = t(_FG_BAND_KEYS.get(fg_b["band"], "fg.band_neutral"))
         d30 = fg_b.get("delta_30d")
         sub = band if d30 is None else f"{band} · {d30:+.0f} ({fg_b.get('delta_days', _FG_TREND_DAYS)}T)"
-        c1.metric(t("ma.fg_label", index=str(fg_b["index"]).lstrip("^")),
-                  f"{fg_b['score']:.0f}", delta=sub, delta_color="off",
-                  help=t("ma.fg_help"))
+        m_fg.metric(t("ma.fg_label", index=str(fg_b["index"]).lstrip("^")),
+                    f"{fg_b['score']:.0f}", delta=sub, delta_color="off",
+                    help=t("ma.fg_help"))
     else:
-        c1.metric(t("ma.fg_label", index=tk), t("ma.na"), help=t("ma.fg_help"))
+        m_fg.metric(t("ma.fg_label", index=tk), t("ma.na"), help=t("ma.fg_help"))
 
     # 2. Global Rotation (Heimatmarkt)
     rot_b = data.get("rotation")
@@ -589,40 +645,40 @@ def render(region=st, username: str = "admin", db_path: str = "database") -> Non
     if home:
         quad = t(_QUAD_KEYS.get(home["quadrant"], "gr.q_lagging"))
         delta = _rsc_text(home.get("rsc"), home.get("rsc_prev"))
-        c2.metric(t("ma.rotation_label", code=home["code"]), quad,
-                  delta=delta, delta_color="off", help=t("ma.rotation_help"))
+        m_rot.metric(t("ma.rotation_label", code=home["code"]), quad,
+                     delta=delta, delta_color="off", help=t("ma.rotation_help"))
     else:
-        c2.metric(t("ma.rotation_label", code=tk), t("ma.na"),
-                  help=t("ma.rotation_help"))
+        m_rot.metric(t("ma.rotation_label", code=tk), t("ma.na"),
+                     help=t("ma.rotation_help"))
 
     # 3. Korrelation Aktien↔Anleihen
     corr_b = data.get("correlation")
     if corr_b:
         regime = t(f"ma.corr_regime_{corr_b['regime']}")
-        c3.metric(t("ma.corr_label"), f"{corr_b['value']:+.2f}",
-                  delta=regime, delta_color="off", help=t("ma.corr_help"))
+        m_corr.metric(t("ma.corr_label"), f"{corr_b['value']:+.2f}",
+                      delta=regime, delta_color="off", help=t("ma.corr_help"))
     else:
-        c3.metric(t("ma.corr_label"), t("ma.na"), help=t("ma.corr_help"))
+        m_corr.metric(t("ma.corr_label"), t("ma.na"), help=t("ma.corr_help"))
 
     # 4. Sector Rotation (führender Sektor)
     sec_b = data.get("sector")
     if sec_b:
         name, rsc, prev = sec_b["leader"]
-        c4.metric(t("ma.sector_label"), name,
-                  delta=_rsc_text(rsc, prev), delta_color="off",
-                  help=t("ma.sector_help"))
+        m_sec.metric(t("ma.sector_label"), name,
+                     delta=_rsc_text(rsc, prev), delta_color="off",
+                     help=t("ma.sector_help"))
     else:
-        c4.metric(t("ma.sector_label"), t("ma.na"), help=t("ma.sector_help"))
+        m_sec.metric(t("ma.sector_label"), t("ma.na"), help=t("ma.sector_help"))
 
     # 5. Frühwarnung Marktbreite — der einzige vorausschauende Baustein
     st_b = data.get("stress")
     if st_b:
         lvl = t(_STRESS_KEYS.get(st_b["level"], "ma.stress_calm"))
         sub = t("ma.stress_divergence") if st_b.get("divergence") else lvl
-        c5.metric(t("ma.stress_label"), f"{st_b['score']:.0f}",
-                  delta=sub, delta_color="off", help=t("ma.stress_help"))
+        m_flow.metric(t("ma.stress_label"), f"{st_b['score']:.0f}",
+                      delta=sub, delta_color="off", help=t("ma.stress_help"))
     else:
-        c5.metric(t("ma.stress_label"), t("ma.na"), help=t("ma.stress_help"))
+        m_flow.metric(t("ma.stress_label"), t("ma.na"), help=t("ma.stress_help"))
 
     _tile_link(c1, t("nav.fear_greed"), "fg", {"fear_greed": "true"},
                _preset_fear_greed, fg_b["index"] if fg_b else _fg_index_for(ticker))

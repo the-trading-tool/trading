@@ -1907,6 +1907,7 @@
   "gr.uni_bond": "Anleihen",
   "ma.header": "Marktlage · {ticker}",
   "ma.subtitle": "Verdichtete Einschätzung aus Fear & Greed, Global Rotation, Korrelation und Sector Rotation.",
+  "ma.tone_legend": "Farben: 🟢 stützend · ⚪ neutral · 🟠 Vorsicht · 🔴 schwach. Korrelation und Frühwarnung gehen nicht in das Gesamturteil ein.",
   "ma.computing": "Marktlage wird beurteilt …",
   "ma.na": "–",
   "ma.verdict_risk_on": "Risk-on",
