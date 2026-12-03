@@ -3,6 +3,7 @@ import os
 import sqlite3
 
 import pandas as pd
+import pytest
 
 from tradinglib import ticker_tools as tt
 
@@ -32,6 +33,22 @@ def test_stale_scale_detects_split_and_ignores_normal_moves(tmp_path, monkeypatc
     assert s._stale_scale(_frame([(d, c * 80) for d, c in STORED])) == 80.0
     assert s._stale_scale(_frame([(d, c * 1.05) for d, c in STORED])) is None
     assert s._stale_scale(_frame([('2026-10-01', 12.0)])) is None          # no overlap
+    s.conn.close()
+
+
+def test_small_uniform_shift_is_a_new_scale_but_noise_is_not(tmp_path, monkeypatch):
+    days = [f'2026-01-{d:02d}' for d in range(5, 25)]
+    stored = [(d, 30.0 + i * 0.1) for i, d in enumerate(days)]
+    s = _saver(tmp_path, monkeypatch, stored)
+    spin = [(d, c / 1.067) for d, c in stored]
+    assert s._stale_scale(_frame(spin)) == pytest.approx(1 / 1.067, abs=1e-4)
+    # two stale intraday closes do not hide it, a short overlap or a tiny shift is ignored
+    assert s._stale_scale(_frame(spin[:-2] + [(d, c * 1.03) for d, c in spin[-2:]])) is not None
+    assert s._stale_scale(_frame(spin[:9])) is None
+    assert s._stale_scale(_frame([(d, c * 1.005) for d, c in stored])) is None
+    # differing closes without a common factor
+    noise = [(d, c * (1.03 if i % 2 else 0.99)) for i, (d, c) in enumerate(stored)]
+    assert s._stale_scale(_frame(noise)) is None
     s.conn.close()
 
 

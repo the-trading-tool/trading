@@ -527,6 +527,13 @@ CREATE TABLE IF NOT EXISTS stock_indices (
         return DataUtils.get_bin_excel_data(data, tbl=tbl)
 
 
+# Small scale changes of a daily history (see StockDataSaver._stale_scale)
+SMALL_SCALE_DAYS = 10         # days both series hold
+SMALL_SCALE_MIN = 0.01        # smaller shifts are ignored
+SMALL_SCALE_SPREAD = 0.002    # a day follows the shift when it is this close to the median ...
+SMALL_SCALE_SHARE = 0.8       # ... and this share of the days has to
+
+
 class StockDataSaver(TickerTools):
 
     def __init__(self, ticker, db_path='database', tz_ready=""):
@@ -774,12 +781,13 @@ class StockDataSaver(TickerTools):
         return failed_intervals
 
     def _stale_scale(self, data):
-        """Split factor between the stored and the freshly downloaded daily closes, or None.
+        """Scale factor between the stored and the freshly downloaded daily closes, or None.
 
         After a split the provider delivers the whole history adjusted, but a
         download covers only its window (1mo, 2y): everything older stays on the
         old scale, and the series gets a seam at the window's start (GOSS: x80).
-        Compared on the days both hold; only a clean split ratio counts.
+        Compared on the days both hold: a clean split ratio, or a small factor (spin-off,
+        CMCSA 2026-01-05: 1.067) that is practically the same on every day.
         """
         conn = self._connect()
         if conn is None:
@@ -803,6 +811,11 @@ class StockDataSaver(TickerTools):
         from tradinglib import sim_repair
         ratio = float((both['n'] / both['o']).median())
         if abs(math.log(ratio)) < math.log(sim_repair.STALE_FACTOR):
+            # Single closes differ now and then (intraday values); a new scale moves them all alike.
+            same = ((both['n'] / both['o'] / ratio - 1).abs() < SMALL_SCALE_SPREAD).mean()
+            if (len(both) >= SMALL_SCALE_DAYS and abs(ratio - 1) >= SMALL_SCALE_MIN
+                    and same >= SMALL_SCALE_SHARE):
+                return round(ratio, 5)
             return None
         return sim_repair.clean_ratio(ratio)
 
@@ -810,13 +823,17 @@ class StockDataSaver(TickerTools):
         """Replace the daily and monthly history with the provider's full, adjusted one.
 
         Then the hourly/minute bars are aligned to the new daily scale. The
-        simulation rows are repaired by the daily sim_repair job.
+        simulation rows are repaired by the daily sim_repair job. Both only know
+        factors from sim_repair.STALE_FACTOR up: after a small one (spin-off) the older
+        intraday bars and simulation rows keep the old scale -- hence the warning.
         """
         import logging
         from tradinglib import sim_repair
         _log = logging.getLogger(__name__)
-        _log.warning('%s: stored history off by x%g (split) -- reloading the full history',
-                     self.ticker, factor)
+        small = 1 / sim_repair.STALE_FACTOR < factor < sim_repair.STALE_FACTOR
+        _log.warning('%s: stored history off by x%g (%s) -- reloading the full history', self.ticker, factor,
+                     'spin-off or similar; intraday bars and simulation rows stay on the old scale'
+                     if small else 'split')
         for interval, table in (('1d', 'day_data'), ('1mo', 'month_data')):
             try:
                 data = self.fetch_data_dl(interval, period='max', force_remote=True)
