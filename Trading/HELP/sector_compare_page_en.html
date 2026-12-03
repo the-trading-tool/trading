@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Sector comparison – Help</title>
+<style>
+body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#1a1a1a;line-height:1.55;margin:0;padding:8px 12px}
+h1{color:#1f78d1;font-size:1.3em;border-bottom:2px solid #1f78d1;padding-bottom:5px;margin:0 0 12px}
+h2{color:#1f78d1;font-size:1.05em;margin:14px 0 5px}
+table{border-collapse:collapse;width:100%;margin:8px 0;font-size:.9em}
+th{background:#e8f0fe;color:#174ea6}th,td{border:1px solid #dee2e6;padding:6px 9px;text-align:left;vertical-align:top}
+.info{background:#e8f5e9;border-left:4px solid #34a853;padding:7px 11px;margin:8px 0;font-size:.9em}
+.warn{background:#fef7e0;border-left:4px solid #f9ab00;padding:7px 11px;margin:8px 0;font-size:.9em}
+h3{color:#174ea6;font-size:.97em;margin:11px 0 3px}
+ul{padding-left:1.4em;margin:5px 0}li{margin:3px 0}
+code{background:#f1f3f4;padding:1px 4px;border-radius:3px}
+</style>
+</head>
+<body>
+<h1>Sector comparison <small style="font-size:.6em;color:#888">sector_compare_page.py · sector_compare.py</small></h1>
+<p>How does a stock do against its sector, and at what risk and valuation? Describes the situation and is not a buy signal.</p>
+<h2>How to use it</h2><ul><li>Combine indices freely and keep them with “Save as default”.</li><li>Click a row in the overview or choose the sector in the select box.</li><li>Switch the horizontal axis between volatility and valuation. The colour shows the other figure or the quality.</li><li>Mark table rows and open their charts in the asset summary.</li><li>The asset summary also has its own sector filter.</li></ul><h2>Method</h2>
+<p><b>Peer group:</b> all stocks of the same sector in the chosen indices. Held stocks outside them are ranked but do not move the median. Sectors with fewer than five stocks are left out.</p>
+<p><b>Return:</b> price change over the chosen number of calendar months, converted into your system currency, without dividends. The sector median is subtracted.</p>
+<p><b>Volatility:</b> annualised volatility of the last 126 trading days, independent of the return period, plus the deepest fall from the high in that time.</p>
+<p><b>Valuation:</b> mean rank of forward P/E, EV/EBITDA and P/B within the sector. At least two figures are required. EV/EBITDA is left out for financials. An expected loss counts as expensive. If the reporting currency differs from the listing currency, EV/EBITDA and P/B do not count because the data source mixes the two currencies.</p>
+<p><b>Limits</b></p><ul><li>This describes the situation and is not a buy signal. Our measurement of sector leaders with a fixed holding period found no edge.</li><li>“Cheap” only means cheaper than the others in the sector. A weak company can be the reason, which is why quality and warning signs stand next to it.</li><li>Valuation figures and quality come from the weekly download and are up to a week old.</li><li>A sector mixes very different businesses. Industrials holds defence, logistics and machinery side by side. The industry column helps to put a stock in context.</li></ul>
+</body>
+</html>

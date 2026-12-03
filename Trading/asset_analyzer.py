@@ -100,6 +100,7 @@ _START_PAGE_ROUTES = {
     'four_ps':         {'four_ps': 'true'},
     'candidates':      {'candidates': 'true'},
     'risk_profile':    {'risk_profile': 'true'},
+    'sector_compare':  {'sector_compare': 'true'},
     'briefing':        {'briefing': 'true'},
 }
 
@@ -498,6 +499,26 @@ class TradingApp:
         """Render the market summary overview. Regime Flow is a separate sidebar entry."""
         self._render_summary_overview()
 
+    @staticmethod
+    def _summary_sector_filter(tickers_csv: str) -> str:
+        """Sector selectbox of the asset summary; returns the filtered ticker list."""
+        from tradinglib.sector_compare import sector_of
+        tickers = [x.strip() for x in tickers_csv.split(',') if x.strip()]
+        sectors = sector_of(tickers)
+        found = {sectors.get(tk, '') for tk in tickers}
+        if len(found) < 2:
+            return tickers_csv
+        options = [None] + sorted(found, key=lambda s: (s == '', s))
+        if st.session_state.get('summary_sector') not in options:
+            st.session_state['summary_sector'] = None
+        sel = st.selectbox(
+            t('summary.sector'), options, key='summary_sector',
+            # no counts in the labels: the browser keeps the choice by its label
+            format_func=lambda s: t('summary.sector_all') if s is None else s or t('summary.sector_none'))
+        if sel is None:
+            return tickers_csv
+        return ', '.join(tk for tk in tickers if sectors.get(tk, '') == sel)
+
     def _render_summary_overview(self):
         """Original summary content: portfolio optimizer, optional earnings, chart grid."""
         def get_earings():
@@ -532,7 +553,15 @@ class TradingApp:
         monitored_assets = self.sys_config.get_value("monitored_assets",'')
         trade_tickers = None
         start_dates = None
-        if source in ('own', 'paper', 'multi'):
+        # Selection handed over by the sector comparison; stays until it is discarded.
+        preset = st.session_state.get('_summary_preset')
+        if preset:
+            _pc1, _pc2 = st.columns([0.8, 0.2])
+            _pc1.info(t('summary.preset', label=preset['label'], n=len(preset['tickers'])))
+            _pc2.button(t('summary.preset_drop'), key='summary_preset_drop',
+                        on_click=lambda: st.session_state.pop('_summary_preset', None))
+            trade_tickers = list(preset['tickers'])
+        elif source in ('own', 'paper', 'multi'):
             open_only = sel_e.checkbox(t('summary.open_only'), True, key='summary_open_only')
             starts = {'own': ss.own_trade_starts, 'paper': ss.paper_trade_starts,
                       'multi': ss.multi_strategy_starts}[source]
@@ -561,6 +590,8 @@ class TradingApp:
             default_tickers = ", ".join(tickers)
         else:
             default_tickers = monitored_assets
+
+        default_tickers = self._summary_sector_filter(default_tickers)
 
         # Members and weighting share one collapsed expander; the label carries the
         # count of the default list (the input inside may change it on this run).
@@ -806,7 +837,7 @@ class TradingApp:
                         _nav(t('nav.edge_scores'), edge='true')
 
             # ── Assets & Performance ────────────────────────────────────────────
-            if any(_sb_items.get(k) for k in ('asset', 'asset_search', 'candidates', 'risk_profile', 'four_ps', 'summary', 'performance', 'compound')):
+            if any(_sb_items.get(k) for k in ('asset', 'asset_search', 'candidates', 'risk_profile', 'four_ps', 'sector_compare', 'summary', 'performance', 'compound')):
                 with st.sidebar.expander(t('nav.group_assets'), expanded=True):
                     if _sb_items.get('asset'):
                         _nav(t('nav.asset_viewer'), asset='true')
@@ -818,6 +849,8 @@ class TradingApp:
                         _nav(t('nav.risk_profile'), risk_profile='true')
                     if _sb_items.get('four_ps'):
                         _nav(t('nav.four_ps'), four_ps='true')
+                    if _sb_items.get('sector_compare'):
+                        _nav(t('nav.sector_compare'), sector_compare='true')
                     if _sb_items.get('summary'):
                         _nav(t('nav.asset_summary'), summary='true')
                     if _sb_items.get('performance'):
@@ -1206,6 +1239,18 @@ class TradingApp:
                                 RiskProfilePage(username=self.username).render()
                             except Exception as e:
                                 st.error(t('error.load_risk_profile', error=e))
+                    elif parms.get('sector_compare'):
+                        self.set_page_config(t('page.sector_compare'))
+                        try:
+                            from tradinglib.sector_compare_page import render as render_sector_compare
+                            render_sector_compare(
+                                username=self.username, db_path='database',
+                                currency=self.sys_config.get_value('system_currency', 'EUR') or 'EUR',
+                                allow_multi=bool(self.is_admin and STRATEGY_ENGINE_AVAILABLE
+                                                 and has_feature(FEATURE_STRATEGY_ENGINE)))
+                        except Exception as e:
+                            self.logger.exception('sector comparison page failed')
+                            st.error(t('error.load_sector_compare', error=e))
                     elif parms.get('candidates'):
                         self.set_page_config(t('page.candidates'))
                         with st.spinner(t('page.candidates') + " …"):

@@ -86,6 +86,7 @@ _ROUTE_PARAMS = (
     'correlation', 'compound', 'withdrawal', 'marketmap', 'summary', 'candidates', 'four_ps',
     'briefing',
     'risk_profile',
+    'sector_compare',
     'option_calc',
     'upgrade',
 )
