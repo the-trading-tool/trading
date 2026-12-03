@@ -132,6 +132,16 @@ def _close(prices) -> pd.Series:
     return s[~s.index.duplicated(keep='last')].sort_index()
 
 
+def _with_volume(close: pd.Series, prices) -> pd.DataFrame:
+    """Close series as a frame, with the volume of *prices* when it has one."""
+    out = close.to_frame('Close')
+    if isinstance(prices, pd.DataFrame) and 'Volume' in prices.columns:
+        v = pd.to_numeric(prices['Volume'], errors='coerce')
+        v.index = pd.to_datetime(v.index, errors='coerce')
+        out['Volume'] = v[~v.index.duplicated(keep='last')].reindex(out.index)
+    return out
+
+
 def _returns(closes: dict[str, pd.Series], days: int) -> pd.DataFrame:
     """Daily returns on a common business-day calendar, last *days* rows.
 
@@ -260,7 +270,8 @@ def review(positions: pd.DataFrame, prices: dict, stops: dict | None = None,
         if lag > STALE_DAYS:
             findings.append(Finding('data', 'stale', tk,
                                     {'date': last_dates[tk].strftime('%Y-%m-%d'), 'days': lag}))
-        gaps = detect_price_gaps(s.to_frame('Close'), since=gap_since.strftime('%Y-%m-%d'))
+        gaps = detect_price_gaps(_with_volume(s, prices.get(tk)), since=gap_since.strftime('%Y-%m-%d'),
+                                 skip_real=True)
         if gaps:
             g = gaps[-1]
             findings.append(Finding('data', 'price_gap', tk,

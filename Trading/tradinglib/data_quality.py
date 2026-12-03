@@ -164,11 +164,14 @@ def _gap_cause(factor: float) -> str:
     return 'unklarer Level-Shift'
 
 
-def detect_price_gaps(daily, since: str = '2015-01-01') -> list:
+def detect_price_gaps(daily, since: str = '2015-01-01', skip_real: bool = False) -> list:
     """Stufensprünge in einer OHLC-Reihe (DataFrame mit Close, Datumsindex).
 
     Liefert eine Liste ``{date, prev_close, close, factor, cause}`` — leer, wenn
     die Reihe durchgehend ist. Reine Rechenfunktion, kein DB-Zugriff.
+
+    *skip_real* leaves out jumps that were really traded (:func:`is_real_move`); it needs a
+    ``Volume`` column. Opt-in: backtests and the trading agent keep the strict reading.
     """
     if daily is None or getattr(daily, 'empty', True) or 'Close' not in daily.columns:
         return []
@@ -180,8 +183,12 @@ def detect_price_gaps(daily, since: str = '2015-01-01') -> list:
         ratio = ratio[ratio.index >= pd.Timestamp(since)]
     hits = ratio[(ratio < _GAP_LO) | (ratio > _GAP_HI)]
     out = []
+    volume = (pd.to_numeric(daily['Volume'], errors='coerce').reindex(close.index).to_numpy(dtype=float)
+              if skip_real and 'Volume' in daily.columns and daily.index.is_unique else None)
     for dt, val in hits.items():
         pos = close.index.get_loc(dt)
+        if volume is not None and is_real_move(close.to_numpy(dtype=float), volume, pos):
+            continue
         out.append({'date': dt, 'prev_close': float(close.iloc[pos - 1]),
                     'close': float(close.loc[dt]), 'factor': float(val),
                     'cause': _gap_cause(float(val))})

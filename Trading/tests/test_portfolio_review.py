@@ -166,6 +166,17 @@ def test_data_findings_gap_stale_missing():
     assert all(f.level == 'data' for f in rv.findings if f.rule in ('price_gap', 'stale', 'no_prices'))
 
 
+def test_traded_jump_is_no_data_problem():
+    pos, prices = _base()
+    s = prices['AAA'].copy()
+    s.iloc[-30:] *= 2.8
+    frame = pd.DataFrame({'Close': s, 'Volume': 1000.0})
+    assert 'price_gap' in _rules(pr.review(pos, {**prices, 'AAA': s}, today=TODAY), 'AAA')
+    assert 'price_gap' in _rules(pr.review(pos, {**prices, 'AAA': frame}, today=TODAY), 'AAA')
+    frame.iloc[-30, 1] = 39000.0                          # like MRNA 2026-08-19
+    assert 'price_gap' not in _rules(pr.review(pos, {**prices, 'AAA': frame}, today=TODAY), 'AAA')
+
+
 def test_signals_and_quality():
     pos, prices = _base()
     signals = {'AAA': {'action': 'reduce', 'last_sell': '2026-11-20'},

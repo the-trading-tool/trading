@@ -793,7 +793,7 @@ def analyze(ticker: str, db_path: str | None = None, daily: pd.DataFrame | None 
     price = float(daily['Close'].iloc[-1])
     try:
         from tradinglib import data_quality as dq
-        gaps = dq.detect_price_gaps(daily)
+        gaps = dq.detect_price_gaps(daily, skip_real=True)      # warning only, no effect on the phases
     except Exception:
         logger.debug("four_ps: gap detection failed for %s", ticker, exc_info=True)
         gaps = []
