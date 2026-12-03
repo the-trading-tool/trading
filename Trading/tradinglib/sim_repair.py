@@ -33,6 +33,7 @@ import math
 import os
 import re
 import sqlite3
+import time
 
 import numpy as np
 import pandas as pd
@@ -173,6 +174,91 @@ def scan(db_path: str = 'database', dbs: list[str] | None = None,
             progress(name, n_bad)
         logger.info('scan %s: %d stale rows', name, n_bad)
     return pd.DataFrame(out, columns=['db', 'ticker', 'year', 'rows', 'stale', 'factor'])
+
+
+PROVIDER_TOL = 0.005        # monthly median off by more than this against the provider ...
+PROVIDER_MONTHS = 2         # ... in at least this many months = other price scale
+
+
+def months_off(local: pd.Series, ref: pd.Series) -> pd.Series:
+    """Monthly median of local / provider close for the months on another scale.
+
+    Both series are indexed by 'YYYY-MM-DD'. Single differing closes (intraday
+    values) do not move a month's median; a dividend- or split-adjusted stretch does.
+    """
+    r = (pd.to_numeric(local, errors='coerce') / ref).replace([np.inf, -np.inf], np.nan).dropna()
+    if r.empty:
+        return r
+    g = r.groupby(r.index.str[:7])
+    m = g.median()[g.size() >= 3]
+    return m[(m - 1).abs() > PROVIDER_TOL]
+
+
+def scan_provider(db_path: str = 'database', tickers: list[str] | None = None,
+                  batch: int = 50, fetch=None, progress=None) -> pd.DataFrame:
+    """Tickers whose closes since 2020 sit on another scale than the provider's. Read only.
+
+    ``scan`` compares the simulation with day_data and only sees factors from
+    STALE_FACTOR up. The dividend-adjusted US history before 2021-10-01 has factors
+    of a few per cent, and partly sits in day_data itself, so it needs the provider.
+
+    Columns: ticker, sim_months, day_months (months off), factor (most distant
+    monthly ratio of the simulation, else of day_data), first, last, note ('' or
+    'no provider data'). Only tickers with a finding or a note.
+    """
+    from tradinglib.ticker_tools import batch_download
+    folder = db_dir(db_path)
+    fetch = fetch or (lambda part: {t: f['Close'] for t, f in batch_download(part, '1d', '7y').items()})
+    parts = []
+    for name in sim_dbs(folder):
+        if not re.fullmatch(r'asset_simulation_(\d{4})?\.db', name):
+            continue                                    # _all/_etp repeat or extend the index DBs
+        con = _ro(os.path.join(folder, name))
+        try:
+            parts.append(pd.read_sql_query(
+                f'SELECT ticker, substr(Date, 1, 10) AS d, close FROM {SIM_TABLE}', con))
+        finally:
+            con.close()
+    sim = pd.concat(parts, ignore_index=True).drop_duplicates(['ticker', 'd'], keep='last')
+    if tickers:
+        sim = sim[sim['ticker'].isin(tickers)]
+    groups = {t: g.set_index('d')['close'] for t, g in sim.groupby('ticker')}
+    names, out = sorted(groups), []
+    for i in range(0, len(names), batch):
+        part = names[i:i + batch]
+        got: dict = {}
+        for attempt in range(3):
+            todo = [t for t in part if t not in got]
+            if not todo or (attempt and len(todo) < 2):
+                break
+            if attempt:
+                time.sleep(5 * attempt)
+            try:
+                got.update(fetch(todo))
+            except Exception:
+                logger.warning('scan_provider: batch at %s failed', part[0], exc_info=True)
+        for t in part:
+            ref = got.get(t)
+            if ref is None or len(ref) < 20:
+                out.append({'ticker': t, 'note': 'no provider data'})
+                continue
+            ref = ref.copy()
+            ref.index = pd.to_datetime(ref.index).strftime('%Y-%m-%d')
+            ref = ref[~ref.index.duplicated(keep='last')]
+            day = daily_close(os.path.join(folder, f'yf_{t}.db'))
+            if len(day):
+                day.index = pd.to_datetime(day.index).strftime('%Y-%m-%d')
+                day = day[~day.index.duplicated(keep='last')]
+            s, d = months_off(groups[t], ref), months_off(day, ref) if len(day) else pd.Series(dtype=float)
+            if max(len(s), len(d)) < PROVIDER_MONTHS:
+                continue
+            m = s if len(s) >= PROVIDER_MONTHS else d
+            out.append({'ticker': t, 'sim_months': len(s), 'day_months': len(d),
+                        'factor': float(m[(np.log(m)).abs().idxmax()]), 'first': m.index.min(),
+                        'last': m.index.max(), 'note': ''})
+        if progress:
+            progress(min(i + batch, len(names)), len(names))
+    return pd.DataFrame(out, columns=['ticker', 'sim_months', 'day_months', 'factor', 'first', 'last', 'note'])
 
 
 # ------------------------------------------------------------------ price DB alignment
@@ -376,7 +462,13 @@ def refresh_price_copy(ticker: str, copy_path: str) -> dict:
     try:
         saver = tt.StockDataSaver(ticker)
         for interval, table in (('1d', 'day_data'), ('1mo', 'month_data')):
-            data = saver.fetch_data_dl(interval, period='max', force_remote=True)
+            data = None
+            for attempt in range(3):               # parallel starts now and then get an empty answer
+                if attempt:
+                    time.sleep(5 * attempt)
+                data = saver.fetch_data_dl(interval, period='max', force_remote=True)
+                if data is not None and not data.empty:
+                    break
             if data is None or data.empty:
                 out[table] = 0
                 continue

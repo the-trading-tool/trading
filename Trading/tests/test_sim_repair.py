@@ -200,3 +200,54 @@ def test_merge_window(tmp_path, monkeypatch):
     assert sr.merge_window(str(tmp_path), now=dt.datetime(2026, 11, 7, 15, 45))[0]   # Saturday
     monkeypatch.setattr(sr, 'running_perf', lambda: [123])
     assert sr.merge_window(str(tmp_path), now=tue.replace(hour=12))[0] is False
+
+
+def _closes_db(path, rows):
+    con = sqlite3.connect(path)
+    con.execute('CREATE TABLE asset_simulation (ticker TEXT, Date TEXT, close TEXT)')
+    con.executemany('INSERT INTO asset_simulation VALUES (?, ?, ?)', rows)
+    con.commit()
+    con.close()
+
+
+def test_scan_provider_finds_small_scale_differences(tmp_path, monkeypatch):
+    days = [d.strftime('%Y-%m-%d') for d in pd.bdate_range('2021-06-01', '2021-12-31')]
+    ref = pd.Series([50.0 + i * 0.1 for i in range(len(days))], index=pd.to_datetime(days))
+    early = [d < '2021-10-01' for d in days]
+    seam = [c * (0.9 if e else 1.0) for c, e in zip(ref, early)]               # dividend-adjusted before October
+    noisy = [c * (1.04 if i % 9 == 0 else 1.0) for i, c in enumerate(ref)]     # single intraday closes
+    sim, prices = {'SEAM': seam, 'SIMONLY': seam, 'NOISE': noisy, 'GOOD': list(ref), 'DEAD': list(ref)}, {}
+    for t, v in sim.items():
+        prices[t] = list(ref) if t == 'SIMONLY' else v
+        _price_db(str(tmp_path / f'yf_{t}.db'), list(zip(days, prices[t])))
+    rows = [(t, d + ' 00:00:00', str(c)) for t, v in sim.items() for d, c in zip(days, v)]
+    _closes_db(str(tmp_path / 'asset_simulation_2021.db'), rows)
+    _closes_db(str(tmp_path / 'asset_simulation_all.db'), [('ONLYALL', '2021-06-01 00:00:00', '1')])
+    monkeypatch.setattr(sr.time, 'sleep', lambda *_: None)
+    calls = []
+
+    def fetch(part):
+        calls.append(list(part))
+        # the first answer is incomplete, as Yahoo's sometimes is
+        return {t: ref for t in part if t != 'DEAD' and (len(calls) > 1 or t != 'SEAM')}
+
+    before = {f.name: f.read_bytes() for f in tmp_path.iterdir()}
+    out = sr.scan_provider(str(tmp_path), fetch=fetch).set_index('ticker')
+    assert set(out.index) == {'SEAM', 'SIMONLY', 'DEAD'} and out.at['DEAD', 'note'] == 'no provider data'
+    assert out.loc['SEAM', ['sim_months', 'day_months']].tolist() == [4, 4]
+    assert out.loc['SIMONLY', ['sim_months', 'day_months']].tolist() == [4, 0]
+    assert out.at['SEAM', 'factor'] == pytest.approx(0.9) and out.at['SEAM', 'last'] == '2021-09'
+    assert len(calls) > 1 and before == {f.name: f.read_bytes() for f in tmp_path.iterdir()}
+
+
+def test_refresh_retries_an_empty_answer(tmp_path, monkeypatch):
+    from tradinglib import ticker_tools as tt
+    p = str(tmp_path / 'copy' / 'yf_R.db')
+    os.makedirs(os.path.dirname(p))
+    _price_db(p, DAYS)
+    monkeypatch.setattr(sr.time, 'sleep', lambda *_: None)
+    frame = pd.DataFrame({c: [5.0, 6.0] for c in ('Open', 'High', 'Low', 'Close')} | {'Volume': [1, 1]},
+                         index=pd.DatetimeIndex(['2025-05-01', '2025-05-02']))
+    answers = [None, frame, frame]
+    monkeypatch.setattr(tt.StockDataSaver, 'fetch_data_dl', lambda self, *a, **k: answers.pop(0))
+    assert sr.refresh_price_copy('R', p)['day_data'] == 2

@@ -1,11 +1,15 @@
 """Repair simulation rows on a stale price scale (unadjusted splits).
 
     python sim_repair.py /scan [/tickers:A,B] [/db:asset_simulation_2025.db]
-    python sim_repair.py /compute [/workers:2]
+    python sim_repair.py /provider [/tickers:A,B]
+    python sim_repair.py /compute [/workers:2] [/plan:plan_provider.csv]
     python sim_repair.py /merge [/dry] [/force]
     python sim_repair.py /auto [/workers:2]
 
 /scan     read only; writes the plan to <db dir>/sim_repair/plan.csv
+/provider read only; compares all closes since 2020 with the provider and writes
+          <db dir>/sim_repair/plan_provider.csv (small factors such as dividend-adjusted
+          stretches, which /scan does not see). Run it again after the merge: no finding left
 /compute  recomputes the plan into <db dir>/sim_repair/stage_*.db (any time)
 /merge    writes the staged rows into the production DBs -- only when no
           asset_perf2 is running or due within 30 minutes (/force overrides,
@@ -57,7 +61,24 @@ def do_scan(args) -> pd.DataFrame:
     return plan
 
 
+def do_provider(args):
+    tickers = [t for t in str(args.get('tickers', '')).split(',') if t] or None
+    found = sr.scan_provider(tickers=tickers, progress=lambda n, of: logger.info('  %d of %d tickers', n, of))
+    hit = found[found['note'] == '']
+    inactive = asset_status.inactive_tickers()
+    plan = hit[~hit['ticker'].isin(inactive)]
+    path = os.path.join(sr.stage_dir(), 'plan_provider.csv')
+    plan.to_csv(path, index=False)
+    logger.info('provider: %d tickers on another scale (%d of them inactive, left out), %d without provider data -> %s',
+                len(hit), len(hit) - len(plan), int((found['note'] != '').sum()), path)
+    return plan
+
+
 def do_compute(args, plan=None):
+    if plan is None and args.get('plan'):
+        plan = pd.read_csv(os.path.join(sr.stage_dir(), str(args['plan'])))
+        done = sr.staged()                          # resumable: what is staged is not computed again
+        plan = plan[~plan['ticker'].isin(set(done['ticker']))]
     if plan is None:
         plan = pd.read_csv(_plan_path()) if os.path.exists(_plan_path()) else do_scan(args)
     if plan.empty:
@@ -91,6 +112,8 @@ def main(argv=None):
     logging_config.configure_logging(to_console=True, level='INFO', logfile=None)
     if args.get('scan'):
         do_scan(args)
+    elif args.get('provider'):
+        do_provider(args)
     elif args.get('compute'):
         do_compute(args)
     elif args.get('merge'):
