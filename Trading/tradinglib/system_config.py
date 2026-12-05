@@ -424,6 +424,13 @@ class SystemConfig(tools.Db_tools):
             self.set_value('show_regime', st.selectbox(i18n.t("cfg.show_regime"), b_select, idx_show_regime))
             self.set_value('mark_nontrading_times', st.selectbox(i18n.t("cfg.mark_nontrading_times"), b_select, idx_mark_nontrading, help=i18n.t("cfg.mark_nontrading_times_help")))
             self.set_value('chart_extended_hours', st.selectbox(i18n.t("cfg.chart_extended_hours"), b_select, idx_extended_hours, help=i18n.t("cfg.chart_extended_hours_help")))
+            # Asset Viewer, Tab "Rotation": vorgewaehlter Takt (Tag oder Woche)
+            _rot_opts = ['D', 'W']
+            self.set_value('rotation_freq', st.selectbox(
+                i18n.t("cfg.rotation_freq"), _rot_opts,
+                self.get_idx_selected(_rot_opts, 'rotation_freq', 0),
+                format_func=lambda f: i18n.t(f"rot.freq_{f}"),
+                help=i18n.t("cfg.rotation_freq_help")))
             # Anfangs-Zoom des Charts: sichtbares Fenster = trend_length x Faktor
             # Kerzen. War fest 4; kleinerer Wert zoomt staerker hinein.
             try:

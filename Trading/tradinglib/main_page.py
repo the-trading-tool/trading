@@ -1282,6 +1282,8 @@ class render_mainpage(fetch_data.FetchData):
                     # Edge-Score view: market card for Edge markets, otherwise trend /
                     # relative strength / index environment from local daily prices.
                     tab_list.append(t('main.tab_scorecard'))
+                    # Rotation trail (RRG vs. index/sector, momentum vs. volume) — prototype.
+                    tab_list.append(t('main.tab_rotation'))
                     if has_info:
                         tab_list.append(t('main.tab_info'))
                     if not income_df.empty:
@@ -1300,6 +1302,7 @@ class render_mainpage(fetch_data.FetchData):
                     tab_ai = next(tab_iter) if ai_enabled else None
                     tab_seasonality = next(tab_iter) if seasonality_enabled else None
                     tab_scorecard = next(tab_iter)
+                    tab_rotation = next(tab_iter)
                     tab_info = next(tab_iter) if has_info else None
                     tab_income_sheet = next(tab_iter) if not income_df.empty else None
                     tab_balance_sheet = next(tab_iter) if not balance_df.empty else None
@@ -1478,6 +1481,21 @@ class render_mainpage(fetch_data.FetchData):
                         except Exception as e:
                             logger.exception("scorecard tab failed for %s", ticker_selected)
                             st.error(t('error.load_edge_scores', error=e))
+                        _spin.empty()
+
+                    with tab_rotation:
+                        _spin.markdown(_tab_overlay(t('main.tab_rotation')), unsafe_allow_html=True)
+                        try:
+                            from tradinglib import asset_rotation_page as arp
+                            _sec = self.get_ticker_value(self.ticker, 'sector')
+                            _cur = self.get_ticker_value(self.ticker, 'currency')
+                            arp.render(ticker_selected, fts.index_name,
+                                       sector=str(_sec) if _sec else None,
+                                       currency=str(_cur) if _cur else None,
+                                       default_freq=self.sys_conf.get_value('rotation_freq', 'D'))
+                        except Exception as e:
+                            logger.exception("rotation tab failed for %s", ticker_selected)
+                            st.error(t('rot.error', error=e))
                         _spin.empty()
 
     #, add_sub_plots=['ewo']

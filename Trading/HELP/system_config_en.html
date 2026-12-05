@@ -101,6 +101,11 @@ The <b>Admin</b> tab is only shown to admin users.</p>
   <td><code>True</code>: filled bands (Bollinger, Heikin EMA, G-FRAMA, DEMA, Ichimoku) break over weekends/bank holidays — the gaps mark non-trading times. <code>False</code>: continuous fill (smoother); for assets that trade on otherwise-closed days (e.g. futures) the fill can be imprecise at transitions.</td>
   <td><code>True</code> · <code>False</code></td>
 </tr>
+<tr>
+  <td><b>Timeframe in the Rotation tab</b> <small style="color:#888">rotation_freq</small></td>
+  <td>Which timeframe is preselected in the Asset Viewer's "Rotation" tab. <code>Day</code> reacts quickly and is noisier, <code>Week</code> smooths and shows the big rotation. You can switch in the tab at any time; a changed default applies immediately.</td>
+  <td><code>Day</code> (default) · <code>Week</code></td>
+</tr>
 </table>
 
 <h2>Strategies &amp; Trading</h2>
